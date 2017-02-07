@@ -129,14 +129,18 @@ fn bla() {
         }
         {
             let e: i32; //~ ERROR: 5th binding whose name is just one char
+            //~^ NOTE implied by
         }
         {
             let e: i32; //~ ERROR: 5th binding whose name is just one char
+            //~^ NOTE implied by
             let f: i32; //~ ERROR: 6th binding whose name is just one char
+            //~^ NOTE implied by
         }
         match 5 {
             1 => println!(""),
             e => panic!(), //~ ERROR: 5th binding whose name is just one char
+            //~^ NOTE implied by
         }
         match 5 {
             1 => println!(""),
