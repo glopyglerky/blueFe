@@ -11,9 +11,9 @@ fn array() {
     let temp = foo[0];
     foo[0] = foo[1];
     foo[1] = temp;
-    //~^^^ ERROR this looks like you are swapping elements of `foo` manually
-    //~| HELP try
-    //~| SUGGESTION foo.swap(0, 1);
+
+
+
 
     foo.swap(0, 1);
 }
@@ -23,9 +23,9 @@ fn slice() {
     let temp = foo[0];
     foo[0] = foo[1];
     foo[1] = temp;
-    //~^^^ ERROR this looks like you are swapping elements of `foo` manually
-    //~| HELP try
-    //~| SUGGESTION foo.swap(0, 1);
+
+
+
 
     foo.swap(0, 1);
 }
@@ -35,9 +35,9 @@ fn vec() {
     let temp = foo[0];
     foo[0] = foo[1];
     foo[1] = temp;
-    //~^^^ ERROR this looks like you are swapping elements of `foo` manually
-    //~| HELP try
-    //~| SUGGESTION foo.swap(0, 1);
+
+
+
 
     foo.swap(0, 1);
 }
@@ -52,33 +52,33 @@ fn main() {
 
     a = b;
     b = a;
-    //~^^ ERROR this looks like you are trying to swap `a` and `b`
-    //~| HELP try
-    //~| SUGGESTION std::mem::swap(&mut a, &mut b);
-    //~| NOTE or maybe you should use `std::mem::replace`?
+
+
+
+
 
     ; let t = a;
     a = b;
     b = t;
-    //~^^^ ERROR this looks like you are swapping `a` and `b` manually
-    //~| HELP try
-    //~| SUGGESTION ; std::mem::swap(&mut a, &mut b);
-    //~| NOTE or maybe you should use `std::mem::replace`?
+
+
+
+
 
     let mut c = Foo(42);
 
     c.0 = a;
     a = c.0;
-    //~^^ ERROR this looks like you are trying to swap `c.0` and `a`
-    //~| HELP try
-    //~| SUGGESTION std::mem::swap(&mut c.0, &mut a);
-    //~| NOTE or maybe you should use `std::mem::replace`?
+
+
+
+
 
     ; let t = c.0;
     c.0 = a;
     a = t;
-    //~^^^ ERROR this looks like you are swapping `c.0` and `a` manually
-    //~| HELP try
-    //~| SUGGESTION ; std::mem::swap(&mut c.0, &mut a);
-    //~| NOTE or maybe you should use `std::mem::replace`?
+
+
+
+
 }
