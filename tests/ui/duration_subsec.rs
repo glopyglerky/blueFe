@@ -1,3 +1,5 @@
+// run-rustfix
+#![allow(dead_code)]
 #![warn(clippy::duration_subsec)]
 
 use std::time::Duration;
