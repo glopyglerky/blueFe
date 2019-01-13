@@ -1,3 +1,7 @@
+// run-rustfix
+
+#![allow(dead_code, unused_variables)]
+
 // should not warn on lossy casting in constant types
 // because not supported yet
 const C: i32 = 42;
