@@ -1,3 +1,4 @@
+// run-rustfix
 #[warn(clippy::large_digit_groups)]
 #[allow(unused_variables)]
 fn main() {
@@ -16,7 +17,7 @@ fn main() {
         0x1_23456_78901_usize,
         1_23456_f32,
         1_23456.12_f32,
-        1_23456.12345_f32,
-        1_23456.12345_6_f32,
+        1_23456.12345_f64,
+        1_23456.12345_6_f64,
     );
 }
