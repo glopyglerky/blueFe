@@ -1,5 +1,6 @@
+// run-rustfix
 #[warn(clippy::inconsistent_digit_grouping)]
-#[allow(unused_variables)]
+#[allow(unused_variables, clippy::excessive_precision)]
 fn main() {
     let good = (
         123,
