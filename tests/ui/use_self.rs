@@ -1,3 +1,5 @@
+// run-rustfix
+
 #![warn(clippy::use_self)]
 #![allow(dead_code)]
 #![allow(clippy::should_implement_trait)]
@@ -255,6 +257,7 @@ mod nesting {
     }
     impl Enum {
         fn method() {
+            #[allow(unused_imports)]
             use self::Enum::*; // Issue 3425
             static STATIC: Enum = Enum::A; // Can't use Self as type
         }
@@ -275,7 +278,7 @@ mod issue3410 {
     }
 }
 
-#[allow(clippy::no_effect)]
+#[allow(clippy::no_effect, path_statements)]
 mod rustfix {
     mod nested {
         pub struct A {}
