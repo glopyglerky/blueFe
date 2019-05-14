@@ -1,5 +1,9 @@
+// run-rustfix
+
 #![warn(clippy::checked_conversions)]
 #![allow(clippy::cast_lossless)]
+#![allow(dead_code)]
+use std::convert::TryFrom;
 
 // Positive tests
 
