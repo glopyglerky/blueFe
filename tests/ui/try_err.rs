@@ -1,17 +1,23 @@
+// run-rustfix
+
 #![deny(clippy::try_err)]
 
 // Tests that a simple case works
 // Should flag `Err(err)?`
 pub fn basic_test() -> Result<i32, i32> {
     let err: i32 = 1;
-    Err(err)?;
+    if true { // To avoid warnings during rustfix
+        Err(err)?;
+    }
     Ok(0)
 }
 
 // Tests that `.into()` is added when appropriate
 pub fn into_test() -> Result<i32, i32> {
     let err: u8 = 1;
-    Err(err)?;
+    if true { // To avoid warnings during rustfix
+        Err(err)?;
+    }
     Ok(0)
 }
 
@@ -28,7 +34,9 @@ pub fn closure_matches_test() -> Result<i32, i32> {
     let res: Result<i32, i8> = Some(1).into_iter()
         .map(|i| {
             let err: i8 = 1;
-            Err(err)?;
+            if true { // To avoid warnings during rustfix
+                Err(err)?;
+            }
             Ok(i)
         })
         .next()
@@ -43,7 +51,9 @@ pub fn closure_into_test() -> Result<i32, i32> {
     let res: Result<i32, i16> = Some(1).into_iter()
         .map(|i| {
             let err: i8 = 1;
-            Err(err)?;
+            if true { // To avoid warnings during rustfix
+                Err(err)?;
+            }
             Ok(i)
         })
         .next()
