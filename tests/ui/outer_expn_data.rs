@@ -1,3 +1,5 @@
+// run-rustfix
+
 #![deny(clippy::internal)]
 #![feature(rustc_private)]
 
