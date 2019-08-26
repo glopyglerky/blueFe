@@ -1,3 +1,7 @@
+// run-rustfix
+
+#![allow(unused_parens)]
+
 fn f() -> usize {
     42
 }
