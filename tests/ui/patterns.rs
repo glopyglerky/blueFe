@@ -1,3 +1,4 @@
+// run-rustfix
 #![allow(unused)]
 #![warn(clippy::all)]
 #![feature(slice_patterns)]
