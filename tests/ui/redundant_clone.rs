@@ -1,34 +1,34 @@
-#![warn(clippy::redundant_clone)]
-
+// run-rustfix
+// rustfix-only-machine-applicable
 use std::ffi::OsString;
 use std::path::Path;
 
 fn main() {
-    let _ = ["lorem", "ipsum"].join(" ").to_string();
+    let _s = ["lorem", "ipsum"].join(" ").to_string();
 
     let s = String::from("foo");
-    let _ = s.clone();
+    let _s = s.clone();
 
     let s = String::from("foo");
-    let _ = s.to_string();
+    let _s = s.to_string();
 
     let s = String::from("foo");
-    let _ = s.to_owned();
+    let _s = s.to_owned();
 
-    let _ = Path::new("/a/b/").join("c").to_owned();
+    let _s = Path::new("/a/b/").join("c").to_owned();
 
-    let _ = Path::new("/a/b/").join("c").to_path_buf();
+    let _s = Path::new("/a/b/").join("c").to_path_buf();
 
-    let _ = OsString::new().to_owned();
+    let _s = OsString::new().to_owned();
 
-    let _ = OsString::new().to_os_string();
+    let _s = OsString::new().to_os_string();
 
     // Check that lint level works
     #[allow(clippy::redundant_clone)]
-    let _ = String::new().to_string();
+    let _s = String::new().to_string();
 
     let tup = (String::from("foo"),);
-    let _ = tup.0.clone();
+    let _t = tup.0.clone();
 
     let tup_ref = &(String::from("foo"),);
     let _s = tup_ref.0.clone(); // this `.clone()` cannot be removed
@@ -37,13 +37,17 @@ fn main() {
         let x = String::new();
         let y = &x;
 
-        let _ = x.clone(); // ok; `x` is borrowed by `y`
+        let _x = x.clone(); // ok; `x` is borrowed by `y`
 
         let _ = y.len();
     }
 
     let x = (String::new(),);
     let _ = Some(String::new()).unwrap_or_else(|| x.0.clone()); // ok; closure borrows `x`
+
+    with_branch(Alpha, true);
+    cannot_move_from_type_with_drop();
+    borrower_propagation();
 }
 
 #[derive(Clone)]
@@ -77,37 +81,37 @@ fn borrower_propagation() {
         fn b() -> bool {
             unimplemented!()
         }
-        let u = if b() { &s } else { &t };
+        let _u = if b() { &s } else { &t };
 
         // ok; `s` and `t` are possibly borrowed
-        let _ = s.clone();
-        let _ = t.clone();
+        let _s = s.clone();
+        let _t = t.clone();
     }
 
     {
-        let u = || s.len();
-        let v = [&t; 32];
-        let _ = s.clone(); // ok
-        let _ = t.clone(); // ok
+        let _u = || s.len();
+        let _v = [&t; 32];
+        let _s = s.clone(); // ok
+        let _t = t.clone(); // ok
     }
 
     {
-        let u = {
+        let _u = {
             let u = Some(&s);
             let _ = s.clone(); // ok
             u
         };
-        let _ = s.clone(); // ok
+        let _s = s.clone(); // ok
     }
 
     {
         use std::convert::identity as id;
-        let u = id(id(&s));
-        let _ = s.clone(); // ok, `u` borrows `s`
+        let _u = id(id(&s));
+        let _s = s.clone(); // ok, `u` borrows `s`
     }
 
-    let _ = s.clone();
-    let _ = t.clone();
+    let _s = s.clone();
+    let _t = t.clone();
 
     #[derive(Clone)]
     struct Foo {
