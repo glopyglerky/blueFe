@@ -1,3 +1,5 @@
+// run-rustfix
+
 #![warn(clippy::match_single_binding)]
 #[allow(clippy::many_single_char_names)]
 
@@ -19,7 +21,7 @@ fn main() {
     // Ok
     let d = Some(5);
     match d {
-        Some(d) => println!("5"),
+        Some(d) => println!("{}", d),
         _ => println!("None"),
     }
 }
