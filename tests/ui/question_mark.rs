@@ -1,3 +1,6 @@
+// run-rustfix
+#![allow(unreachable_code)]
+
 fn some_func(a: Option<u32>) -> Option<u32> {
     if a.is_none() {
         return None;
@@ -98,7 +101,7 @@ impl MoveStruct {
     }
 
     pub fn if_let_ref_func(self) -> Option<Vec<u32>> {
-        let mut v: &Vec<_> = if let Some(ref v) = self.opt {
+        let v: &Vec<_> = if let Some(ref v) = self.opt {
             v
         } else {
             return None;
@@ -108,7 +111,7 @@ impl MoveStruct {
     }
 
     pub fn if_let_mov_func(self) -> Option<Vec<u32>> {
-        let mut v = if let Some(v) = self.opt {
+        let v = if let Some(v) = self.opt {
             v
         } else {
             return None;
@@ -121,6 +124,7 @@ impl MoveStruct {
 fn main() {
     some_func(Some(42));
     some_func(None);
+    some_other_func(Some(42));
 
     let copy_struct = CopyStruct { opt: Some(54) };
     copy_struct.func();
