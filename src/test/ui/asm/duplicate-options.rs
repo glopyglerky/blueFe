@@ -1,4 +1,5 @@
 // only-x86_64
+// run-rustfix
 
 #![feature(asm)]
 
