@@ -1,7 +1,7 @@
 error[E0658]: attributes on expressions are experimental
   --> $DIR/feature-gate-capture_disjoint_fields.rs:8:13
    |
-LL |     let c = #[rustc_capture_analysis] || {
+LL |     let c = #[rustc_capture_analysis]
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: see issue #15701 <https://github.com/rust-lang/rust/issues/15701> for more information

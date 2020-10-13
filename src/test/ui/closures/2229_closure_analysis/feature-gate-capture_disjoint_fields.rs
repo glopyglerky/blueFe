@@ -5,8 +5,9 @@
 fn main() {
     let s = format!("s");
 
-    let c = #[rustc_capture_analysis] || {
+    let c = #[rustc_capture_analysis]
     //~^ ERROR: attributes on expressions are experimental
+    || {
         println!("This uses new capture analyysis to capture s={}", s);
     };
 }
