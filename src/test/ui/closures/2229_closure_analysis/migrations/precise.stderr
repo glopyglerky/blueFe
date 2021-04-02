@@ -17,12 +17,12 @@ LL | #![deny(disjoint_capture_drop_reorder)]
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 help: `let _ = &t` causes `t` to be fully captured
    |
-LL |     let c = || { let _ = &t; {
+LL |     let c = || { let _ = &t; 
 LL |
 LL |
 LL |         let _t = t.0;
 LL |         let _t = &t.1;
-LL |     } };
+LL |     };
    |
 
 error: drop order affected for closure because of `capture_disjoint_fields`
@@ -40,7 +40,7 @@ LL | |     };
    |
 help: `let _ = &u` causes `u` to be fully captured
    |
-LL |     let c = || { let _ = &u; {
+LL |     let c = || { let _ = &u; 
 LL |
 LL |
 LL |         let _x = u.0.0;
