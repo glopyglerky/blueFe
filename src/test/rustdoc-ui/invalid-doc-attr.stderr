@@ -41,6 +41,16 @@ LL |     #![doc(test(no_crate_inject))]
    = note: for more information, see issue #82730 <https://github.com/rust-lang/rust/issues/82730>
    = note: read https://doc.rust-lang.org/nightly/rustdoc/the-doc-attribute.html#at-the-crate-level for more information
 
+error: conflicting doc inlining attributes
+  --> $DIR/invalid-doc-attr.rs:28:7
+   |
+LL | #[doc(inline)]
+   |       ^^^^^^ this attribute...
+LL | #[doc(no_inline)]
+   |       ^^^^^^^^^ ...conflicts with this attribute
+   |
+   = help: remove one of the conflicting attributes
+
 error: this attribute can only be applied at the crate level
   --> $DIR/invalid-doc-attr.rs:19:11
    |
@@ -64,5 +74,5 @@ LL |     pub fn baz() {}
    = note: for more information, see issue #82730 <https://github.com/rust-lang/rust/issues/82730>
    = note: read https://doc.rust-lang.org/nightly/rustdoc/the-doc-attribute.html#docno_inlinedocinline for more information
 
-error: aborting due to 5 previous errors
+error: aborting due to 6 previous errors
 

@@ -24,3 +24,9 @@ pub mod bar {
     //~| WARN is being phased out
     pub fn baz() {}
 }
+
+#[doc(inline)]
+#[doc(no_inline)]
+//~^^ ERROR conflicting doc inlining attributes
+//~|  HELP remove one of the conflicting attributes
+pub use bar::baz;
