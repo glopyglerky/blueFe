@@ -1,7 +1,7 @@
 // compile-flags: --force-warns bare_trait_objects
 // check-pass
 
-#![allow(rust_2018_compatibility)]
+#![allow(rust_2018_idioms)]
 
 pub trait SomeTrait {}
 
