@@ -1,4 +1,3 @@
-// ignore-test
 // compile-flags: --force-warns rust_2018_idioms
 // check-pass
 
