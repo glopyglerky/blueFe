@@ -1,8 +1,8 @@
 // run-rustfix
 // edition:2018
-// check-pass
 #![warn(future_prelude_collision)]
 #![allow(dead_code)]
+#![allow(unused_imports)]
 
 mod m {
     pub trait TryIntoU32 {
@@ -26,7 +26,7 @@ mod d {
         // Here, `TryIntoU32` is imported but shadowed, but in that case we don't permit its methods
         // to be available.
         let _: u32 = 3u8.try_into().unwrap();
-        //~^ ERROR no method name `try_into` found
+        //~^ ERROR no method named `try_into` found for type `u8` in the current scope
     }
 }
 
