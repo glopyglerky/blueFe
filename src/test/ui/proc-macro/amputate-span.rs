@@ -1,4 +1,5 @@
 // aux-build:amputate-span.rs
+// run-rustfix
 // edition:2018
 // compile-flags: --extern amputate_span
 
@@ -54,6 +55,7 @@ hey */ async fn main() {
 // trailing comment as part of the emitted suggestion, for better or
 // for worse.)
 
+#[allow(dead_code)]
 mod inner {
     #[amputate_span::drop_first_token]
         /* another interesting
