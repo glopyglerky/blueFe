@@ -13,10 +13,8 @@ fn main() {
 
         let x: u64;
         asm!("{}", in(reg) x);
-        //~^ ERROR use of possibly-uninitialized variable: `x`
         let mut y: u64;
         asm!("{}", inout(reg) y);
-        //~^ ERROR use of possibly-uninitialized variable: `y`
         let _ = y;
 
         // Outputs require mutable places
@@ -24,9 +22,7 @@ fn main() {
         let v: Vec<u64> = vec![0, 1, 2];
         asm!("{}", in(reg) v[0]);
         asm!("{}", out(reg) v[0]);
-        //~^ ERROR cannot borrow `v` as mutable, as it is not declared as mutable
         asm!("{}", inout(reg) v[0]);
-        //~^ ERROR cannot borrow `v` as mutable, as it is not declared as mutable
 
         // Sym operands must point to a function or static
 
@@ -35,6 +31,8 @@ fn main() {
         asm!("{}", sym S);
         asm!("{}", sym main);
         asm!("{}", sym C);
+        //~^ ERROR invalid `sym` operand
+        asm!("{}", sym x);
         //~^ ERROR invalid `sym` operand
 
         // Register operands must be Copy
@@ -54,11 +52,11 @@ fn main() {
         asm!("{}", in(reg) |x: i32| x);
         //~^ ERROR cannot use value of type
         asm!("{}", in(reg) vec![0]);
-        //~^ ERROR cannot use value of type `Vec<i32>` for inline assembly
+        //~^ ERROR cannot use value of type `Vec<{integer}>` for inline assembly
         asm!("{}", in(reg) (1, 2, 3));
-        //~^ ERROR cannot use value of type `(i32, i32, i32)` for inline assembly
+        //~^ ERROR cannot use value of type `({integer}, {integer}, {integer})` for inline assembly
         asm!("{}", in(reg) [1, 2, 3]);
-        //~^ ERROR cannot use value of type `[i32; 3]` for inline assembly
+        //~^ ERROR cannot use value of type `[{integer}; 3]` for inline assembly
 
         // Register inputs (but not outputs) allow references and function types
 
@@ -69,7 +67,7 @@ fn main() {
         //~^ ERROR cannot use value of type `fn() {main}` for inline assembly
         asm!("{}", in(reg) r);
         asm!("{}", inout(reg) r);
-        //~^ ERROR cannot use value of type `&mut i32` for inline assembly
+        //~^ ERROR cannot use value of type `&mut {integer}` for inline assembly
         let _ = (f, r);
 
         // Type checks ignore never type
