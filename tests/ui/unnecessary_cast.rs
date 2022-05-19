@@ -1,5 +1,6 @@
+// run-rustfix
 #![warn(clippy::unnecessary_cast)]
-#![allow(clippy::no_effect)]
+#![allow(unused_must_use, clippy::no_effect)]
 
 #[rustfmt::skip]
 fn main() {
