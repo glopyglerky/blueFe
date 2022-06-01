@@ -5,12 +5,9 @@
 fn main() {}
 
 mod should_lint {
-    fn foo() {
+    fn one_help() {
         let a = &12;
         let b = &*a;
-
-        let s = &String::new();
-        let x: &str = &*s;
 
         let b = &mut &*bar(&12);
     }
