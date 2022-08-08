@@ -1,3 +1,5 @@
+// run-rustfix
+
 #![warn(clippy::collapsible_str_replace)]
 
 fn get_filter() -> &'static str {
@@ -13,75 +15,54 @@ fn main() {
     let l = "l";
 
     // LINT CASES
-    let replacement = misspelled.replace('s', "l").replace('u', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace('s', "l").replace('u', "l");
 
-    let replacement = misspelled.replace('s', l).replace('u', l);
-    println!("{replacement}");
+    let _ = misspelled.replace('s', l).replace('u', l);
 
-    let replacement = misspelled.replace('s', "l").replace('u', "l").replace('p', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace('s', "l").replace('u', "l").replace('p', "l");
 
-    let replacement = misspelled
+    let _ = misspelled
         .replace('s', "l")
         .replace('u', "l")
         .replace('p', "l")
         .replace('d', "l");
-    println!("{replacement}");
 
     // FALLBACK CASES
     // If there are consecutive calls to `str::replace` and all or any chars are variables,
     // recommend the fallback `misspelled.replace(&[s, u, p], "l")`
-    let replacement = misspelled.replace(s, "l").replace('u', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(s, "l").replace('u', "l");
 
-    let replacement = misspelled.replace(s, "l").replace('u', "l").replace('p', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(s, "l").replace('u', "l").replace('p', "l");
 
-    let replacement = misspelled.replace(s, "l").replace(u, "l").replace('p', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(s, "l").replace(u, "l").replace('p', "l");
 
-    let replacement = misspelled.replace(s, "l").replace(u, "l").replace(p, "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(s, "l").replace(u, "l").replace(p, "l");
 
     // NO LINT CASES
-    let replacement = misspelled.replace('s', "l");
-    println!("{replacement}");
+    let _ = misspelled.replace('s', "l");
 
-    let replacement = misspelled.replace(s, "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(s, "l");
 
     // If the consecutive `str::replace` calls have different `to` arguments, do not lint
-    let replacement = misspelled.replace('s', "l").replace('u', "p");
-    println!("{replacement}");
+    let _ = misspelled.replace('s', "l").replace('u', "p");
 
-    let replacement = misspelled.replace(&get_filter(), "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&get_filter(), "l");
 
-    let replacement = misspelled.replace(&['s', 'u', 'p'], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&['s', 'u', 'p'], "l");
 
-    let replacement = misspelled.replace(&['s', 'u', 'p'], l);
-    println!("{replacement}");
+    let _ = misspelled.replace(&['s', 'u', 'p'], l);
 
-    let replacement = misspelled.replace(&['s', 'u'], "l").replace(&['u', 'p'], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&['s', 'u'], "l").replace(&['u', 'p'], "l");
 
-    let replacement = misspelled.replace('s', "l").replace(&['u', 'p'], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace('s', "l").replace(&['u', 'p'], "l");
 
-    let replacement = misspelled.replace(&['s', 'u'], "l").replace('p', "l");
-    println!("replacement");
+    let _ = misspelled.replace(&['s', 'u'], "l").replace('p', "l");
 
-    let replacement = misspelled.replace(&['s', u, 'p'], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&['s', u, 'p'], "l");
 
-    let replacement = misspelled.replace(&[s, u, 'p'], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&[s, u, 'p'], "l");
 
-    let replacement = misspelled.replace(&[s, u, p], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&[s, u, p], "l");
 
-    let replacement = misspelled.replace(&[s, u], "l").replace(&[u, p], "l");
-    println!("{replacement}");
+    let _ = misspelled.replace(&[s, u], "l").replace(&[u, p], "l");
 }
