@@ -1,8 +1,9 @@
 // check-pass
+// run-rustfix
 
 #[warn(unreachable_pub)]
-#[allow(unused)]
 mod inner {
+    #[allow(unused)]
     pub enum T {
         //~^ WARN unreachable `pub` item
         A(u8),
