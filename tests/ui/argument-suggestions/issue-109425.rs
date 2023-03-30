@@ -1,3 +1,5 @@
+// run-rustfix
+
 fn f() {}
 fn i(_: u32) {}
 fn is(_: u32, _: &str) {}
