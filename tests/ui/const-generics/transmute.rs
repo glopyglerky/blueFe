@@ -1,5 +1,6 @@
 // run-pass
 #![feature(generic_const_exprs)]
+#![feature(transmute_generic_consts)]
 #![allow(incomplete_features)]
 
 fn transpose<const W: usize, const H: usize>(v: [[u32;H]; W]) -> [[u32; W]; H] {
