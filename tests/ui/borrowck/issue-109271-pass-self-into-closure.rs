@@ -1,3 +1,4 @@
+// run-rustfix
 #![allow(unused)]
 struct S;
 
