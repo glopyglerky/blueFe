@@ -27,8 +27,8 @@ fn opt1(_1: &Result<u32, Void>) -> &u32 {
     }
 
     bb3: {
-        StorageLive(_4);
-        goto -> bb5;
+        FakeRead(ForMatchedPlace(None), (((*_1) as Err).0: Void));
+        unreachable;
     }
 
     bb4: {
@@ -37,18 +37,5 @@ fn opt1(_1: &Result<u32, Void>) -> &u32 {
         _0 = &(*_3);
         StorageDead(_3);
         return;
-    }
-
-    bb5: {
-        falseUnwind -> [real: bb6, unwind: bb7];
-    }
-
-    bb6: {
-        _5 = const ();
-        goto -> bb5;
-    }
-
-    bb7 (cleanup): {
-        resume;
     }
 }
