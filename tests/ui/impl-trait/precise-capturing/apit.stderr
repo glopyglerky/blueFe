@@ -7,7 +7,7 @@ LL | #![feature(precise_capturing)]
    = note: see issue #123432 <https://github.com/rust-lang/rust/issues/123432> for more information
    = note: `#[warn(incomplete_features)]` on by default
 
-error: `use<...>` precise capturing syntax not allowed on argument-position `impl Trait`
+error: `use<...>` precise capturing syntax not allowed in argument-position `impl Trait`
   --> $DIR/apit.rs:4:26
    |
 LL | fn hello(_: impl Sized + use<>) {}
