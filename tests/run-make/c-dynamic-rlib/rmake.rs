@@ -6,17 +6,13 @@
 //@ ignore-cross-compile
 // Reason: the compiled binary is executed
 
-//FIXME(Oneirical): test on apple because older versions of osx are failing apparently
-
-use run_make_support::{
-    build_native_dynamic_lib, dynamic_lib_name, fs_wrapper, run, run_fail, rustc,
-};
+use run_make_support::{build_native_dynamic_lib, dynamic_lib_name, rfs, run, run_fail, rustc};
 
 fn main() {
     build_native_dynamic_lib("cfoo");
     rustc().input("foo.rs").run();
     rustc().input("bar.rs").run();
     run("bar");
-    fs_wrapper::remove_file(dynamic_lib_name("cfoo"));
+    rfs::remove_file(dynamic_lib_name("cfoo"));
     run_fail("bar");
 }
