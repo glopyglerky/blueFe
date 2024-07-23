@@ -4,8 +4,6 @@
 // in successful compilation.
 // https://github.com/rust-lang/rust/pull/29961
 
-// FIXME(Oneirical): test-various
-
 use run_make_support::{path, rfs, rust_lib_name, rustc};
 
 fn main() {
