@@ -1,12 +1,14 @@
+//@ run-rustfix
 #![deny(unused_assignments, unused_variables)]
 struct Object;
 
-fn change_object(mut object: &Object) {
+fn change_object(mut object: &Object) { //~ HELP you might have meant to mutate
     let object2 = Object;
     object = object2; //~ ERROR mismatched types
 }
 
 fn change_object2(mut object: &Object) { //~ ERROR variable `object` is assigned to, but never used
+    //~^ HELP you might have meant to mutate
     let object2 = Object;
     object = &object2;
     //~^ ERROR `object2` does not live long enough
@@ -14,7 +16,7 @@ fn change_object2(mut object: &Object) { //~ ERROR variable `object` is assigned
 }
 
 fn main() {
-    let object = Object;
-    change_object(&object);
-    change_object2(&object);
+    let mut object = Object;
+    change_object(&mut object);
+    change_object2(&mut object);
 }
