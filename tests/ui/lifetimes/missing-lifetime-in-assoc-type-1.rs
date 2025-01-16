@@ -5,6 +5,7 @@ impl<'a> IntoIterator for &S {
     //~^ ERROR E0207
     //~| NOTE there is a named lifetime specified on the impl block you could use
     //~| NOTE unconstrained lifetime parameter
+    //~| HELP consider using the named lifetime here instead of an implict lifetime
     type Item = &T;
     //~^ ERROR in the trait associated type
     //~| HELP consider using the lifetime from the impl block
