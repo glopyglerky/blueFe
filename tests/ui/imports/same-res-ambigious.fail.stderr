@@ -1,5 +1,5 @@
 error[E0603]: derive macro `Embed` is private
-  --> $DIR/same-res-ambigious.rs:8:28
+  --> $DIR/same-res-ambigious.rs:7:28
    |
 LL | #[derive(ambigious_extern::Embed)]
    |                            ^^^^^ private derive macro
