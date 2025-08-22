@@ -31,6 +31,7 @@ fn tuple_double_parens() -> (i32, i32) {
     //~^ double_parens
 }
 
+#[allow(clippy::unused_unit)]
 fn unit_double_parens() {
     (())
     //~^ double_parens
