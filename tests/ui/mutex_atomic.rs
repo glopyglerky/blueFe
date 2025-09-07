@@ -1,4 +1,3 @@
-//@no-rustfix
 #![warn(clippy::mutex_integer)]
 #![warn(clippy::mutex_atomic)]
 #![allow(clippy::borrow_as_ptr)]
@@ -54,13 +53,15 @@ fn issue13378() {
     static MTX: Mutex<u32> = Mutex::new(0);
     //~^ mutex_integer
 
-    let mut guard = MTX.lock().unwrap();
-    *guard += 1;
-
     let mtx = Mutex::new(0);
     //~^ mutex_integer
     // This will still lint, since we're reassigning the mutex to a variable -- oh well.
     // But realistically something like this won't really come up.
     let reassigned = mtx;
+    //~^ mutex_integer
+
+    // don't eat the `)` when removing the type ascription -- see
+    // https://github.com/rust-lang/rust-clippy/issues/15377
+    let (funky_mtx): Mutex<u64> = Mutex::new(0);
     //~^ mutex_integer
 }
