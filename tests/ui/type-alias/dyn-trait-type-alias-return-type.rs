@@ -1,3 +1,4 @@
+//@ run-rustfix
 type T = dyn core::fmt::Debug;
 //~^ NOTE this type alias is unsized
 
@@ -6,5 +7,12 @@ fn f() -> T { loop {} }
 //~| HELP the trait `Sized` is not implemented for `(dyn Debug + 'static)`
 //~| NOTE doesn't have a size known at compile-time
 //~| NOTE the return type of a function must have a statically known size
+//~| HELP consider boxing the return type
 
-fn main() {}
+fn main() {
+    f();
+    //~^ ERROR the size for values of type `(dyn Debug + 'static)` cannot be known at compilation time
+    //~| HELP the trait `Sized` is not implemented for `(dyn Debug + 'static)`
+    //~| NOTE doesn't have a size known at compile-time
+    //~| NOTE the return type of a function must have a statically known size
+}
