@@ -1,16 +1,20 @@
+//@ run-rustfix
+
 #![allow(unused_imports)]
 
 use foo::{
     #[cfg(true)]
-    //~^ ERROR expected identifier, found `#`
+    //~^ ERROR attributes are not allowed inside imports
     bar,
     #[cfg(false)]
+    //~^ ERROR attributes are not allowed inside imports
     baz,
 };
 
 // Make sure we handle reserved symbols (leading `::` is `sym::PathRoot`).
 use ::foo::{
     #[cfg(false)]
+    //~^ ERROR attributes are not allowed inside imports
     qux,
 };
 
