@@ -27,7 +27,7 @@ fn main() {
     #[rustfmt::skip]
     let fn_pp: *const fn(#[splat] (u32, i8)) = tuple_args as *const fn(#[splat] (u32, i8));
     unsafe {
-        (*fn_pp)(1, 2); //~ ERROR no splatted def for function or method callee
+        (*fn_pp)(1, 2); //~ ERROR splatted FnPtr side-tables are not yet implemented
         // The ICE means that code after this line is not fully checked
         (*fn_pp)(1u32, 2i8);
     }
