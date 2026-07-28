@@ -3,6 +3,7 @@
 
 //@ edition: 2015
 //@ aux-crate: dep=missing-extern-crate-suggestion-issue-160026.rs
+//@ run-rustfix
 
 pub use dep::item;
 //~^ ERROR unresolved import `dep`
