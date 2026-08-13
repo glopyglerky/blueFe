@@ -2,8 +2,10 @@
 //! A label suggested for a try block must use valid syntax.
 
 //@ edition: 2024
+//@ run-rustfix
 
 #![feature(try_blocks)]
+#![allow(unreachable_code)]
 
 fn main() {
     try {
