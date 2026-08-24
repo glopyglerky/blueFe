@@ -1,3 +1,5 @@
+//@ run-rustfix
+
 //! Regression test for https://github.com/rust-lang/rust/issues/118843.
 //! A shared reference to an `FnMut` closure should suggest a mutable reference.
 
@@ -7,4 +9,5 @@ fn main() {
     //~^ ERROR expected a closure that implements the `Fn` trait
 
     (0..100).for_each(&func);
+    //~^ HELP consider changing this borrow's mutability
 }
