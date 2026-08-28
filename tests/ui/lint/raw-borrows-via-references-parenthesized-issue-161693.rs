@@ -1,8 +1,8 @@
 //@ check-pass
-
-// Parenthesized reference-to-pointer casts should produce syntactically valid suggestions.
+//@ run-rustfix
 
 #![feature(const_volatile)]
+#![allow(dead_code, unused_macros)]
 #![warn(raw_borrows_via_references)]
 
 const READ: () = unsafe {
@@ -18,5 +18,18 @@ const WRITE: () = unsafe {
     //~^ WARN creating an intermediate reference implies aliasing requirements
     assert!(x == 13);
 };
+
+macro_rules! make_borrow {
+    ($value:expr) => {
+        &$value
+    };
+}
+
+fn macro_generated_borrow() {
+    let value = 0;
+    // the scenario of macro should also get valid fix suggestion
+    let _ = make_borrow!(value) as *const i32;
+    //~^ WARN creating an intermediate reference implies aliasing requirements
+}
 
 fn main() {}
