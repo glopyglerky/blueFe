@@ -1,3 +1,6 @@
+// This test is duplicated (with changes) at
+// src/tools/miri/tests/pass/async-panic-track-caller.rs
+
 //@ run-pass
 //@ edition:2021
 //@ revisions: afn cls afn_cls nofeat
@@ -134,32 +137,32 @@ fn panicked_at(f: impl FnOnce() + panic::UnwindSafe) -> u32 {
 // uses the location where the future is awaited or polled.
 // The correct behavior as per T-lang is to use the location where the function is called.
 fn main() {
-    assert_eq!(panicked_at(|| block_on(foo())), 46);
+    assert_eq!(panicked_at(|| block_on(foo())), 49);
 
     #[cfg(any(afn, afn_cls))]
-    assert_eq!(panicked_at(|| block_on(foo_track_caller())), 62);
+    assert_eq!(panicked_at(|| block_on(foo_track_caller())), 65);
     #[cfg(any(cls, nofeat))]
-    assert_eq!(panicked_at(|| block_on(foo_track_caller())), 57);
+    assert_eq!(panicked_at(|| block_on(foo_track_caller())), 60);
 
     #[cfg(any(afn, afn_cls))]
-    assert_eq!(panicked_at(|| block_on(foo_assoc())), 77);
+    assert_eq!(panicked_at(|| block_on(foo_assoc())), 80);
     #[cfg(any(cls, nofeat))]
-    assert_eq!(panicked_at(|| block_on(foo_assoc())), 71);
+    assert_eq!(panicked_at(|| block_on(foo_assoc())), 74);
 
     // FIXME(closure_track_caller): if closure_track_caller is enabled, but
     // async_fn_track_caller is disabled, then #[track_caller] on async closures
     // silently do nothing. Either it should function, or we should emit a warning.
     // See #161961
     #[cfg(cls)]
-    assert_eq!(panicked_at(|| block_on(foo_closure())), 86);
-    #[cfg(afn_cls)]
     assert_eq!(panicked_at(|| block_on(foo_closure())), 89);
+    #[cfg(afn_cls)]
+    assert_eq!(panicked_at(|| block_on(foo_closure())), 92);
 
     #[cfg(any(cls, afn_cls))]
-    assert_eq!(panicked_at(|| block_on(foo_block())), 100);
+    assert_eq!(panicked_at(|| block_on(foo_block())), 103);
 
     #[cfg(any(afn, afn_cls))]
-    assert_eq!(panicked_at(|| foo_manual_poll()), 113);
+    assert_eq!(panicked_at(|| foo_manual_poll()), 116);
     #[cfg(any(cls, nofeat))]
-    assert_eq!(panicked_at(|| foo_manual_poll()), 106);
+    assert_eq!(panicked_at(|| foo_manual_poll()), 109);
 }
