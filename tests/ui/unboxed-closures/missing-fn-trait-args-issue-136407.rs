@@ -3,7 +3,7 @@
 
 //@ revisions: feature_disabled feature_enabled
 //@ edition: 2024
-
+//@[feature_disabled] run-rustfix
 #![cfg_attr(feature_enabled, feature(unboxed_closures))]
 
 pub fn shared<T: Fn>() {}
