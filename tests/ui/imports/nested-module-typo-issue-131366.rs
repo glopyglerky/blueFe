@@ -2,6 +2,7 @@
 //! Suggest accessible, similarly named modules within the resolved import prefix.
 
 //@ edition: 2021
+//@ run-rustfix
 #![allow(unused_imports, dead_code)]
 
 use std::collection::HashMap;
