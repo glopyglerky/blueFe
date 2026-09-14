@@ -2,7 +2,7 @@
 //! Suggested expressions belong in named arguments, outside the format string.
 
 //@ edition: 2021
-
+//@ run-rustfix
 #![allow(dead_code)]
 
 macro_rules! identity {

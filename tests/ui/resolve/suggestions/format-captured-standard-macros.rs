@@ -1,7 +1,7 @@
 //! Named-argument suggestions must account for standard macro argument layouts.
 
 //@ revisions: e2015 e2021
-
+//@ run-rustfix
 //@[e2015] edition: 2015
 //@[e2021] edition: 2021
 #![allow(dead_code, unreachable_code)]
