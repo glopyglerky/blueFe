@@ -1,4 +1,5 @@
 // Borrowing a container for a closure argument must preserve the expected mutability.
+//@ run-rustfix
 
 #![allow(unused_mut)]
 
