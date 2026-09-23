@@ -1,4 +1,5 @@
 // An `is_some()` suggestion must apply to the whole expression, preserving its precedence.
+//@ run-rustfix
 
 fn foo(x: Option<i32>) {
     if true && x {}
