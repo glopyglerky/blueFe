@@ -1,4 +1,4 @@
-
+//@ run-rustfix
 // Replace every top-level comma with `|`, preserving commas inside tuple patterns.
 
 fn matches_pair(pair: (u8, u8)) -> bool {
