@@ -1,3 +1,4 @@
+//@ run-rustfix
 //@ edition: 2024
 
 // Replacing `await!(...)` must preserve grouping and any following `?`.
