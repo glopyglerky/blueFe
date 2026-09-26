@@ -1,4 +1,11 @@
-//! Regression test for https://github.com/rust-lang/rust/issues/163324
+//! Regression test for <https://github.com/rust-lang/rust/issues/163324>
+//!
+//! Tests that typo suggestions for unresolved struct shorthands emit valid `field: value` syntax.
+
+#![allow(unused)]
+#![allow(non_snake_case)]
+
+//@ run-rustfix
 
 const A: usize = 0;
 struct S { a: usize }
