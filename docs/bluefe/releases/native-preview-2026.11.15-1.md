@@ -26,8 +26,8 @@ artifacts are excluded.
 
 Download every asset and verify `SHA256SUMS` before extracting into a new versioned
 directory with hardlinks preserved. Archive SHA256 is
-`5ac8009bc616662650a54abd632dd28cb585f4fad1449f18fb9aa7f9d5a2cd4b`,
-382,850,313 bytes. Sidecars bind all 19,229 payload entries, actual component
+`5c121836305b3a488fd0c31f12f13494d2df41bda2f540a39c17047be425be20`,
+382,122,383 bytes. Sidecars bind all 19,230 payload entries, actual component
 identities, all 32 ELF paths, raw archive-header checks and acceptance evidence.
 No global install or default toolchain is changed.
 
