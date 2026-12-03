@@ -19,7 +19,7 @@ on:
       lustr_revision:
         description: Exact native Lustr implementation commit
         type: string
-        default: 0bda81337a528a8ab910208357b65693b2f06fbb
+        default: 0269830ae9fd26eadff538fa71b1eeeefb149146
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      LUSTR_REVISION: ${{ inputs.lustr_revision || '0bda81337a528a8ab910208357b65693b2f06fbb' }}
+      LUSTR_REVISION: ${{ inputs.lustr_revision || '0269830ae9fd26eadff538fa71b1eeeefb149146' }}
       RUSTUP_TOOLCHAIN: 1.99.1
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
