@@ -19,13 +19,13 @@ jobs:
   upstream:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install 1.99.1 --profile minimal
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.100.1 --profile minimal
       - name: Verify protected upstream source
         run: |
-          rustc +1.99.1 --edition=2024 tools/bluefe-rust-upstream-check.rs -o "$RUNNER_TEMP/bluefe-upstream-check"
+          rustc +1.100.1 --edition=2024 tools/bluefe-rust-upstream-check.rs -o "$RUNNER_TEMP/bluefe-upstream-check"
           "$RUNNER_TEMP/bluefe-upstream-check"
       - name: Verify drift rejection
         run: |
-          rustc +1.99.1 --edition=2024 --test tools/bluefe-rust-upstream-check.rs -o "$RUNNER_TEMP/bluefe-upstream-tests"
+          rustc +1.100.1 --edition=2024 --test tools/bluefe-rust-upstream-check.rs -o "$RUNNER_TEMP/bluefe-upstream-tests"
           "$RUNNER_TEMP/bluefe-upstream-tests"
