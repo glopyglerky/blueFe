@@ -139,6 +139,9 @@ pub(crate) struct Options {
     /// default to loading from `$sysroot/bin/rustc`.
     pub(crate) test_builder: Option<PathBuf>,
 
+    /// The compiler that decides whether a compile-fail test is invalid Rust.
+    pub(crate) compile_fail_test_builder: Option<PathBuf>,
+
     /// Run these wrapper instead of rustc directly
     pub(crate) test_builder_wrappers: Vec<PathBuf>,
 
@@ -215,6 +218,7 @@ impl fmt::Debug for Options {
             .field("test_runtool_args", &self.test_runtool_args)
             .field("run_check", &self.run_check)
             .field("no_run", &self.no_run)
+            .field("compile_fail_test_builder", &self.compile_fail_test_builder)
             .field("test_builder_wrappers", &self.test_builder_wrappers)
             .field("remap-file-prefix", &self.remap_path_prefix)
             .field("remap-file-scope", &self.remap_path_scope)
@@ -860,6 +864,14 @@ impl Options {
         let test_run_directory = matches.opt_str("test-run-directory").map(PathBuf::from);
         let persist_doctests = matches.opt_str("persist-doctests").map(PathBuf::from);
         let test_builder = matches.opt_str("test-builder").map(PathBuf::from);
+        let default_builders = if test_builder.is_none() {
+            lustr_documentation_builders()
+        } else {
+            None
+        };
+        let test_builder = test_builder.or_else(|| default_builders.as_ref().map(|(native, _)| native.clone()));
+        let compile_fail_test_builder = matches.opt_str("compile-fail-test-builder").map(PathBuf::from)
+            .or_else(|| default_builders.map(|(_, validator)| validator));
         let codegen_options_strs = matches.opt_strs("C");
         let unstable_opts_strs = matches.opt_strs("Z");
         let lib_strs = matches.opt_strs("L");
@@ -937,6 +949,7 @@ impl Options {
             test_runtool,
             test_runtool_args,
             test_builder,
+            compile_fail_test_builder,
             run_check,
             no_run,
             test_builder_wrappers,
@@ -1143,4 +1156,21 @@ fn parse_merge_doctests(
             dcx.fatal("argument to --merge-doctests must be a boolean (true/false) or 'auto'")
         }
     }
+}
+
+
+/// An installed Lustr documentation tool has its own matching Rust sysroot.
+/// The ordinary compiler and the compile-fail builder are separate entries.
+fn lustr_documentation_builders() -> Option<(PathBuf, PathBuf)> {
+    let executable = std::env::current_exe().ok()?;
+    let bin = executable.parent()?;
+    let documentation = bin.parent()?;
+    let libexec = documentation.parent()?;
+    if bin.file_name()? != "bin" || documentation.file_name()? != "lustr-rustdoc"
+        || libexec.file_name()? != "libexec"
+    {
+        return None;
+    }
+    let root = libexec.parent()?;
+    Some((root.join("bin/rustc"), bin.join("lustr-rustdoc-compile-fail")))
 }

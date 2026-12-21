@@ -538,6 +538,14 @@ fn opts() -> Vec<RustcOptGroup> {
         ),
         opt(
             Unstable,
+            Opt,
+            "",
+            "compile-fail-test-builder",
+            "The rustc-like binary to use for compile-fail tests",
+            "PATH",
+        ),
+        opt(
+            Unstable,
             Multi,
             "",
             "test-builder-wrapper",

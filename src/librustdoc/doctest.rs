@@ -679,9 +679,13 @@ fn run_test(
         }
     }
 
-    let rustc_binary = rustdoc_options
-        .test_builder
-        .as_deref()
+    let compile_fail_builder = if langstr.compile_fail {
+        rustdoc_options.compile_fail_test_builder.as_deref()
+    } else {
+        None
+    };
+    let rustc_binary = compile_fail_builder
+        .or(rustdoc_options.test_builder.as_deref())
         .unwrap_or_else(|| rustc_interface::util::rustc_path(sysroot).expect("found rustc"));
     let mut compiler = wrapped_rustc_command(&rustdoc_options.test_builder_wrappers, rustc_binary);
 
@@ -838,6 +842,10 @@ fn run_test(
     }
 
     let _bomb = Bomb(&out);
+    if compile_fail_builder.is_some() && !matches!(output.status.code(), Some(0 | 1)) {
+        eprintln!("The compile-fail test builder did not complete normally: {}", output.status);
+        return (instant.elapsed(), Err(TestFailure::CompileError));
+    }
     match (output.status.success(), langstr.compile_fail) {
         (true, true) => {
             return (instant.elapsed(), Err(TestFailure::UnexpectedCompilePass));
