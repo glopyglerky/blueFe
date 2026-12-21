@@ -158,6 +158,7 @@ pub(crate) fn expand(
     mixed_site: Span,
     current_dir: String,
     callback: SubCallback<'_>,
+    observe: Option<&dyn Fn(crate::ExpansionInputs)>,
 ) -> Result<Result<tt::TopSubtree, String>, crate::ServerError> {
     let version = process.version();
     let mut span_data_table = SpanDataIndexMap::default();
@@ -187,6 +188,13 @@ pub(crate) fn expand(
     match response_payload {
         BidirectionalMessage::Response(Response::ExpandMacro(it)) => Ok(it
             .map(|resp| {
+                if let Some(observe) = observe {
+                    let mut environment = resp.tracked_env_vars.into_iter().collect::<Vec<_>>();
+                    environment.sort_unstable();
+                    let mut paths = resp.tracked_paths.into_iter().collect::<Vec<_>>();
+                    paths.sort_unstable();
+                    observe(crate::ExpansionInputs { environment, paths });
+                }
                 FlatTree::to_subtree_resolved(
                     resp.tree,
                     version,

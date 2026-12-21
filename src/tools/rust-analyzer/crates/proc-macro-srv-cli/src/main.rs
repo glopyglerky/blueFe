@@ -16,16 +16,6 @@ use proc_macro_api::ProtocolFormat;
 use proc_macro_srv_cli::main_loop::run;
 
 fn main() -> std::io::Result<()> {
-    let v = std::env::var("RUST_ANALYZER_INTERNALS_DO_NOT_USE");
-    if v.is_err() {
-        eprintln!(
-            "This is an IDE implementation detail, you can use this tool by exporting RUST_ANALYZER_INTERNALS_DO_NOT_USE."
-        );
-        eprintln!(
-            "Note that this tool's API is highly unstable and may break without prior notice"
-        );
-        std::process::exit(122);
-    }
     let matches = Command::new("proc-macro-srv")
         .args(&[
             clap::Arg::new("format")
@@ -39,13 +29,24 @@ fn main() -> std::io::Result<()> {
                 .help("Prints the version of the proc-macro-srv"),
         ])
         .get_matches();
+    let &format = matches
+        .get_one::<ProtocolFormatArg>("format")
+        .expect("format value should always be present");
+    if !matches!(format.0, ProtocolFormat::BidirectionalPostcardPrototype)
+        && std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_none()
+    {
+        eprintln!(
+            "This is an IDE implementation detail, you can use this tool by exporting RUST_ANALYZER_INTERNALS_DO_NOT_USE."
+        );
+        eprintln!(
+            "Note that this tool's API is highly unstable and may break without prior notice"
+        );
+        std::process::exit(122);
+    }
     if matches.get_flag("version") {
         println!("rust-analyzer-proc-macro-srv {}", version::version());
         return Ok(());
     }
-    let &format = matches
-        .get_one::<ProtocolFormatArg>("format")
-        .expect("format value should always be present");
 
     let mut stdin = std::io::BufReader::new(std::io::stdin());
     let mut stdout = std::io::stdout();

@@ -144,6 +144,12 @@ impl fmt::Display for ServerError {
     }
 }
 
+/// Explicit environment and filesystem dependencies reported by an expansion.
+pub struct ExpansionInputs {
+    pub environment: Vec<(Box<str>, Option<Box<str>>)>,
+    pub paths: Vec<Box<str>>,
+}
+
 impl ProcMacroClient {
     /// Spawns an external process as the proc macro server and returns a client connected to it.
     pub fn spawn<'a>(
@@ -250,6 +256,39 @@ impl ProcMacro {
         current_dir: String,
         callback: Option<SubCallback<'_>>,
     ) -> Result<Result<tt::TopSubtree, String>, ServerError> {
+        self.expand_impl(subtree, attr, env, def_site, call_site, mixed_site, current_dir, callback, None)
+    }
+
+    /// Expand using the source-aware protocol and report the inputs the macro tracked.
+    pub fn expand_with_inputs(
+        &self,
+        subtree: tt::SubtreeView<'_>,
+        attr: Option<tt::SubtreeView<'_>>,
+        env: Vec<(String, String)>,
+        def_site: Span,
+        call_site: Span,
+        mixed_site: Span,
+        current_dir: String,
+        callback: SubCallback<'_>,
+        observe: &dyn Fn(ExpansionInputs),
+    ) -> Result<Result<tt::TopSubtree, String>, ServerError> {
+        self.expand_impl(
+            subtree, attr, env, def_site, call_site, mixed_site, current_dir, Some(callback), Some(observe),
+        )
+    }
+
+    fn expand_impl(
+        &self,
+        subtree: tt::SubtreeView<'_>,
+        attr: Option<tt::SubtreeView<'_>>,
+        env: Vec<(String, String)>,
+        def_site: Span,
+        call_site: Span,
+        mixed_site: Span,
+        current_dir: String,
+        callback: Option<SubCallback<'_>>,
+        observe: Option<&dyn Fn(ExpansionInputs)>,
+    ) -> Result<Result<tt::TopSubtree, String>, ServerError> {
         let (mut subtree, mut attr) = (subtree, attr);
         let (mut subtree_changed, mut attr_changed);
         if self.needs_fixup_change() {
@@ -274,6 +313,7 @@ impl ProcMacro {
             mixed_site,
             current_dir,
             callback,
+            observe,
         )
     }
 }

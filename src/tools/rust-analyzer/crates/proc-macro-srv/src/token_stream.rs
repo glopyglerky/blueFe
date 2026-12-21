@@ -743,15 +743,10 @@ impl SpanLike for () {
 }
 
 impl SpanLike for crate::Span {
-    fn derive_ranged(&self, range: std::ops::Range<usize>) -> Self {
-        crate::Span {
-            range: span::TextRange::new(
-                span::TextSize::new(range.start as u32),
-                span::TextSize::new(range.end as u32),
-            ),
-            anchor: self.anchor,
-            ctx: self.ctx,
-        }
+    fn derive_ranged(&self, _: std::ops::Range<usize>) -> Self {
+        // The compiler's proc-macro lexer uses the caller's override span
+        // for tokens parsed from strings, including their delimiters.
+        *self
     }
 }
 

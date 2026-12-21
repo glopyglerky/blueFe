@@ -282,7 +282,16 @@ impl ProcMacroServerProcess {
         mixed_site: Span,
         current_dir: String,
         callback: Option<SubCallback<'_>>,
+        observe: Option<&dyn Fn(crate::ExpansionInputs)>,
     ) -> Result<Result<tt::TopSubtree, String>, ServerError> {
+        if observe.is_some()
+            && !matches!(self.protocol, Protocol::BidirectionalPostcardPrototype { mode: SpanMode::RustAnalyzer })
+        {
+            return Err(ServerError {
+                message: "tracked expansion requires source-aware bidirectional spans".into(),
+                io: None,
+            });
+        }
         self.active.fetch_add(1, Ordering::AcqRel);
         let result = match self.protocol {
             Protocol::LegacyJson { .. } => legacy_protocol::expand(
@@ -307,6 +316,7 @@ impl ProcMacroServerProcess {
                 mixed_site,
                 current_dir,
                 callback.expect("callback required for bidirectional protocol"),
+                observe,
             ),
         };
 
@@ -424,8 +434,10 @@ fn mk_child<'a>(
         cmd.arg("--format");
         cmd.arg(format);
     }
-    cmd.env("RUST_ANALYZER_INTERNALS_DO_NOT_USE", "this is unstable")
-        .stdin(Stdio::piped())
+    if format != Some("bidirectional-postcard-prototype") {
+        cmd.env("RUST_ANALYZER_INTERNALS_DO_NOT_USE", "this is unstable");
+    }
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     if cfg!(windows) {

@@ -448,6 +448,12 @@ fn handle_expand_ra(
             &mut tracked_env,
             Some(&mut ProcMacroClientHandle { stdin, stdout, buf }),
         )
+        .map_err(|error| legacy::PanicMessage(error.into_string().unwrap_or_default()));
+    let res = if tracked_env.errors.is_empty() {
+        res
+    } else {
+        Err(legacy::PanicMessage(tracked_env.errors.join("\n")))
+    }
         .map(|it| {
             (
                 legacy::FlatTree::from_tokenstream(
@@ -464,8 +470,7 @@ fn handle_expand_ra(
             span_data_table,
             tracked_env_vars: tracked_env.env_vars,
             tracked_paths: tracked_env.paths,
-        })
-        .map_err(|e| legacy::PanicMessage(e.into_string().unwrap_or_default()));
+        });
 
     send_response(stdout, bidirectional::Response::ExpandMacro(res))
 }

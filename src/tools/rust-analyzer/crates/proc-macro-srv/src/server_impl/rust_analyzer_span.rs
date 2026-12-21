@@ -58,8 +58,10 @@ impl server::Server for RaSpanServer<'_> {
             .map_err(|()| "cannot parse string into literal".to_string())
     }
 
-    fn emit_diagnostic(&mut self, _: Diagnostic<Self::Span>) {
-        // FIXME handle diagnostic
+    fn emit_diagnostic(&mut self, diagnostic: Diagnostic<Self::Span>) {
+        if matches!(diagnostic.level, rustc_proc_macro::Level::Error) {
+            self.tracked_env.errors.push(diagnostic.message);
+        }
     }
 
     fn ts_drop(&mut self, stream: Self::TokenStream) {

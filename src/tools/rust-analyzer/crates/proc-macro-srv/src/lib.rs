@@ -229,6 +229,7 @@ impl ProcMacroSrv<'_> {
 pub struct TrackedEnv {
     pub env_vars: FxHashMap<Box<str>, Option<Box<str>>>,
     pub paths: FxHashSet<Box<str>>,
+    pub errors: Vec<String>,
 }
 
 pub trait ProcMacroSrvSpan: Copy + Send + Sync {
