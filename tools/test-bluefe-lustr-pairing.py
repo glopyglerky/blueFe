@@ -84,6 +84,37 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_native_only_receipt_must_match_the_actual_installation(self):
+        self.assertTrue(self.check()['rust_driver_installed'])
+        self.receipt['rust_driver'] = False
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'driver component'):
+            self.check()
+        del self.receipt['sha256'][P.HOST_COMPILER]
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'driver component'):
+            self.check()
+        (self.tc / P.HOST_COMPILER).unlink()
+        self.assertFalse(self.check()['rust_driver_installed'])
+        (self.tc / 'lib/driver.so').symlink_to(self.sdk / 'lib/driver.so')
+        with self.assertRaisesRegex(ValueError, 'driver component'):
+            self.check()
+
+    def test_native_only_does_not_relax_compiler_hashes(self):
+        self.receipt['rust_driver'] = False
+        (self.tc / P.HOST_COMPILER).unlink()
+        del self.receipt['sha256'][P.HOST_COMPILER]
+        del self.receipt['sha256']['bin/lust-core']
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'required compiler files'):
+            self.check()
+
+    def test_driver_mode_must_be_explicitly_boolean(self):
+        self.receipt['rust_driver'] = 0
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'boolean'):
+            self.check()
+
     def test_modified_binary_rejected(self):
         (self.tc / 'bin/lustr').write_text('different executable')
         with self.assertRaises(ValueError):

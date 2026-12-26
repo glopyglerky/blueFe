@@ -39,9 +39,10 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+HOST_COMPILER = 'libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro'
 REQUIRED_COMPONENTS = {
     'bin/lustr', 'bin/lust', 'bin/lust-core', 'bin/cargo', 'lib/liblustr_native_core.so',
-    'libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro',
+    HOST_COMPILER,
 }
 
 
@@ -60,8 +61,18 @@ def read_receipt(source, toolchain, sdk, revision):
     if (receipt.get('schema'), receipt.get('source_commit'), receipt.get('source_tree'), receipt.get('rust_source')) != ('lustr-build-v1', revision, tree, pin['source']):
         raise ValueError('installed build receipt does not match source and Rust SDK')
     files = receipt.get('sha256')
-    if not isinstance(files, dict) or not REQUIRED_COMPONENTS.issubset(files):
+    # Existing v1 receipts always require the host component. Only an
+    # explicitly driver-free installation may omit it. Reject disagreement
+    # with the dispatch path even if the extra file was left out of the hash list.
+    driver = receipt.get('rust_driver', True)
+    if not isinstance(driver, bool):
+        raise ValueError('installed driver mode is not a boolean')
+    required = REQUIRED_COMPONENTS if driver else REQUIRED_COMPONENTS - {HOST_COMPILER}
+    if not isinstance(files, dict) or not required.issubset(files):
         raise ValueError('installed build receipt lacks required compiler files')
+    if not driver and (HOST_COMPILER in files or os.path.lexists(toolchain / HOST_COMPILER)
+                       or os.path.lexists(toolchain / 'lib' / pin['driver_file'])):
+        raise ValueError('native-only installation includes a Rust driver component')
     if not (toolchain / 'bin/rustc').samefile(toolchain / 'bin/lustr'):
         raise ValueError('Cargo compiler entry does not resolve to installed Lustr')
     installed = {}
@@ -86,7 +97,7 @@ def read_receipt(source, toolchain, sdk, revision):
     if version.returncode or ('commit-hash: ' + pin['source']) not in version.stdout.splitlines():
         raise ValueError('Rust SDK version disagrees with pin')
     return dict(source_commit=revision, source_tree=tree, rust_source=pin['source'],
-                installed_sha256=installed, sdk_sha256=sdk_digests)
+                installed_sha256=installed, sdk_sha256=sdk_digests, rust_driver_installed=driver)
 
 
 def source(value):
