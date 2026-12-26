@@ -1,0 +1,137 @@
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('pairing', Path(__file__).with_name('bluefe-lustr-pairing.py'))
+P = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(P)
+
+
+class PairingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / 'source'
+        self.sdk = self.root / 'sdk'
+        self.tc = self.root / 'toolchain'
+        self.rev = '1' * 40
+        self.tree = '2' * 40
+        self.rust = '3' * 40
+        pin = {'source': self.rust, 'driver_file': 'driver.so', 'llvm_file': 'llvm.so'}
+        for name, path in {'rustc': 'bin/rustc', 'cargo': 'bin/cargo', 'driver': 'lib/driver.so', 'llvm': 'lib/llvm.so'}.items():
+            f = self.sdk / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(name)
+            pin[name + '_sha256'] = P.digest(f)
+        (self.source / 'upstream').mkdir(parents=True)
+        (self.source / 'upstream/bluefe-core.pin').write_text('\n'.join(f'{k} = "{v}"' for k,v in pin.items()))
+        self.receipt = dict(schema='lustr-build-v1', source_commit=self.rev, source_tree=self.tree, rust_source=self.rust, sha256={})
+        for name in P.REQUIRED_COMPONENTS:
+            f = self.tc / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text('cargo' if name == 'bin/cargo' else name)
+            self.receipt['sha256'][name] = P.digest(f)
+        (self.tc / 'bin/rustc').symlink_to('lustr')
+        self.save()
+
+    def save(self):
+        (self.tc / 'lib/lustr-build.json').write_text(json.dumps(self.receipt))
+
+    def check(self, dirty=False):
+        def git(root, *args):
+            if args[0] == 'status':
+                return ' M Cargo.toml' if dirty else ''
+            return self.tree if args[-1] == 'HEAD^{tree}' else self.rev
+        with patch.object(P, 'git', git), patch.object(P, 'run', return_value=SimpleNamespace(returncode=0, stdout='commit-hash: ' + self.rust)):
+            return P.read_receipt(self.source, self.tc, self.sdk, self.rev)
+
+    def test_matching_receipt(self):
+        self.assertEqual(self.check()['rust_source'], self.rust)
+
+    def test_source_revision_tree_and_dirty_changes_rejected(self):
+        with self.assertRaises(ValueError):
+            self.check(True)
+        for key in ('source_commit', 'source_tree', 'rust_source'):
+            original = self.receipt[key]
+            self.receipt[key] = '4' * 40
+            self.save()
+            with self.assertRaises(ValueError):
+                self.check()
+            self.receipt[key] = original
+
+    def test_redirected_compiler_entry_rejected(self):
+        (self.tc / 'bin/rustc').unlink()
+        (self.tc / 'bin/rustc').symlink_to(self.sdk / 'bin/rustc')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_missing_driver_hash_rejected(self):
+        del self.receipt['sha256']['libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro']
+        self.save()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_modified_binary_rejected(self):
+        (self.tc / 'bin/lustr').write_text('different executable')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_modified_sdk_rejected(self):
+        (self.sdk / 'lib/driver.so').write_text('different library')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_receipt_escape_rejected(self):
+        self.receipt['sha256']['../escape'] = 'f' * 64
+        self.save()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def exercise(self, event, wrong_runtime=False, conflict=False):
+        out = self.root / 'output'
+        out.mkdir()
+        last = {}
+        def command(argv, cwd=None, env=None):
+            if 'generate-lockfile' in argv:
+                return SimpleNamespace(returncode=0)
+            if len(argv) == 1:
+                return SimpleNamespace(returncode=0, stdout=str(999 if wrong_runtime else 7 ^ last['value']))
+            text = (cwd / 'src/main.rs').read_text()
+            invalid = 'x ^ true' in text
+            value = 'true' if invalid else int(text.split('x ^ ')[1].split(' }')[0])
+            fresh = last.get('text') == text and last.get('op') == argv[1]
+            last.update(text=text, op=argv[1], value=value)
+            self.assertEqual(Path(env['RUSTC']), self.tc / 'bin/rustc')
+            route = dict(engine='lust', entry='daemon') if event == 'native' and not conflict else dict(engine='lustr', entry='rust-complement')
+            Path(env['LUSTR_TRACE_PATH']).write_text('' if fresh else json.dumps(route) + '\n')
+            Path(env['LUSTR_WORK_PATH']).write_text('' if fresh else json.dumps(dict(schema='lustr-work-v1', event=event)) + '\n')
+            events = [dict(reason='compiler-message', message=dict(level='error', message='expected u64, found bool'))] if invalid else [dict(reason='compiler-artifact', target=dict(name='bluefe_pairing'), fresh=fresh)]
+            return SimpleNamespace(returncode=101 if invalid else 0, stdout='\n'.join(map(json.dumps, events)), stderr='')
+        with patch.object(P, 'run', command):
+            return P.exercise(self.tc, out)
+
+    def test_full_driver_is_compatible_and_independence_fails(self):
+        result = self.exercise('rust-driver')
+        self.assertTrue(result['compatibility'])
+        self.assertFalse(result['independent_mixed'])
+        self.assertFalse(result['full_rust_coverage'])
+        self.assertFalse(result['performance_qualified'])
+
+    def test_native_work_qualifies_only_this_workload(self):
+        self.assertTrue(self.exercise('native')['independent_mixed'])
+
+    def test_native_event_with_driver_dispatch_cannot_qualify(self):
+        self.assertFalse(self.exercise('native', conflict=True)['independent_mixed'])
+
+    def test_wrong_executable_output_rejected(self):
+        with self.assertRaises(ValueError):
+            self.exercise('native', wrong_runtime=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -8,14 +8,36 @@ compiler. A Cargo coordinator or a tuned rustc build does not complete it.
 ## Source baseline
 
 The root `lustr` gitlink selects
-[`7cea76c9d3adc587b54ccff168fe07efafd40309`](https://github.com/glopyglerky/lustr/commit/7cea76c9d3adc587b54ccff168fe07efafd40309).
-Its `compiler/native` tree is exactly upstream Lust revision
-`240e08d91d4aed0299639f6f11fd522912b248f9`, tree
-`0ab1b09815802894e6078de0af59273cbdf46cb0`. Earlier fork overrides and an
-unpublished expansion candidate are excluded. The source guard rejects drift.
-Lustr-owned work belongs outside the upstream baseline. Any proposed Lust
-exception requires demonstrated necessity and faster equivalent-workload results.
-See the [preservation policy](https://github.com/glopyglerky/lustr/blob/82d77539680fec9cf822ca8231d1abb985069c48/docs/compiler-set/upstream-lust.md).
+[`99110977a60f3f478daa89746ae011e832d8a149`](https://github.com/glopyglerky/lustr/commit/99110977a60f3f478daa89746ae011e832d8a149).
+That preview binding remains historical. Current Lustr work tracks a separate
+source revision and its own pinned Rust SDK. A blueFe source preservation check
+does not establish that the installed Lustr compiler came from either revision.
+
+The [pairing workflow](../../.github/workflows/lustr-pairing.yml) constructs a
+specified complete Lustr commit and verifies its installed build receipt,
+compiler and Cargo digests, source tree and Rust SDK against that source's pin.
+It executes checks and builds on an async Cargo program through an initial
+build, no-op, body edit, type error and repair. Every successful executable must
+produce the expected value. The machine-readable record reports compatibility,
+independent mixed compilation and performance qualification separately.
+
+The workflow requires independent mixed compilation by default. A complete
+Rust driver event fails that requirement even when all artifacts are correct.
+Disabling the requirement permits a compatibility observation while preserving
+the failed independence field. Neither setting establishes full Rust coverage
+or a performance claim. The fixture has no Cargo dependencies and covers one
+host profile. Broader application, macro, library, debug and target qualification
+remains necessary.
+
+The [recorded isolation result](measurements/2026-12-26-solver-isolation/isolation.json)
+and [resolved graph](measurements/2026-12-26-solver-isolation/graph.json)
+identify the checked donor, SDK and dependency lock. The independent solver step archives the exact compiler source selected by
+Lustr's SDK pin and builds a separate package with
+`rustc_next_trait_solver` default features disabled. Its locked dependency
+check requires the reviewed eight compiler crates and rejects added compiler
+crates or enabled nightly features. This demonstrates an isolated build
+boundary. Solving Lustr obligations, mapping inference and lifetime facts and
+integrating the provider and consumer remain separate work.
 
 ## Rust source baseline
 

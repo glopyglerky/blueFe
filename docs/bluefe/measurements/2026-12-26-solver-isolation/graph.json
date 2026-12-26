@@ -1,0 +1,305 @@
+[
+  {
+    "name": "arrayvec",
+    "version": "0.7.6",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "bitflags",
+    "version": "2.10.0",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "derive-where",
+    "version": "1.6.1",
+    "features": [],
+    "dependencies": [
+      "proc-macro2",
+      "quote",
+      "syn"
+    ]
+  },
+  {
+    "name": "ena",
+    "version": "0.14.4",
+    "features": [],
+    "dependencies": [
+      "log"
+    ]
+  },
+  {
+    "name": "equivalent",
+    "version": "1.0.2",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "hashbrown",
+    "version": "0.17.1",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "indexmap",
+    "version": "2.14.0",
+    "features": [
+      "default",
+      "std"
+    ],
+    "dependencies": [
+      "equivalent",
+      "hashbrown"
+    ]
+  },
+  {
+    "name": "log",
+    "version": "0.4.28",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "once_cell",
+    "version": "1.21.3",
+    "features": [
+      "alloc",
+      "default",
+      "race",
+      "std"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "pin-project-lite",
+    "version": "0.2.16",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "proc-macro2",
+    "version": "1.0.106",
+    "features": [
+      "default",
+      "proc-macro"
+    ],
+    "dependencies": [
+      "unicode-ident"
+    ]
+  },
+  {
+    "name": "quote",
+    "version": "1.0.45",
+    "features": [
+      "default",
+      "proc-macro"
+    ],
+    "dependencies": [
+      "proc-macro2"
+    ]
+  },
+  {
+    "name": "rustc-hash",
+    "version": "2.1.1",
+    "features": [
+      "default",
+      "std"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "rustc-stable-hash",
+    "version": "0.1.2",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "rustc_abi",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "bitflags",
+      "rustc_hashes",
+      "rustc_index",
+      "tracing"
+    ]
+  },
+  {
+    "name": "rustc_ast_ir",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": []
+  },
+  {
+    "name": "rustc_hashes",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "rustc-stable-hash"
+    ]
+  },
+  {
+    "name": "rustc_index",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "rustc_index_macros"
+    ]
+  },
+  {
+    "name": "rustc_index_macros",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "proc-macro2",
+      "quote",
+      "syn"
+    ]
+  },
+  {
+    "name": "rustc_next_trait_solver",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "derive-where",
+      "rustc_index",
+      "rustc_type_ir",
+      "rustc_type_ir_macros",
+      "thin-vec",
+      "tracing"
+    ]
+  },
+  {
+    "name": "rustc_type_ir",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "arrayvec",
+      "bitflags",
+      "derive-where",
+      "ena",
+      "indexmap",
+      "rustc-hash",
+      "rustc_abi",
+      "rustc_ast_ir",
+      "rustc_index",
+      "rustc_type_ir_macros",
+      "smallvec",
+      "thin-vec",
+      "tracing"
+    ]
+  },
+  {
+    "name": "rustc_type_ir_macros",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "indexmap",
+      "proc-macro2",
+      "quote",
+      "syn",
+      "synstructure"
+    ]
+  },
+  {
+    "name": "smallvec",
+    "version": "1.15.1",
+    "features": [
+      "const_generics"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "solver-dependency-audit",
+    "version": "0.0.0",
+    "features": [],
+    "dependencies": [
+      "rustc_next_trait_solver"
+    ]
+  },
+  {
+    "name": "syn",
+    "version": "2.0.117",
+    "features": [
+      "clone-impls",
+      "default",
+      "derive",
+      "extra-traits",
+      "full",
+      "parsing",
+      "printing",
+      "proc-macro",
+      "visit",
+      "visit-mut"
+    ],
+    "dependencies": [
+      "proc-macro2",
+      "quote",
+      "unicode-ident"
+    ]
+  },
+  {
+    "name": "synstructure",
+    "version": "0.13.2",
+    "features": [
+      "default",
+      "proc-macro"
+    ],
+    "dependencies": [
+      "proc-macro2",
+      "quote",
+      "syn"
+    ]
+  },
+  {
+    "name": "thin-vec",
+    "version": "0.2.21",
+    "features": [
+      "default",
+      "std"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "tracing",
+    "version": "0.1.44",
+    "features": [
+      "attributes",
+      "default",
+      "std",
+      "tracing-attributes"
+    ],
+    "dependencies": [
+      "pin-project-lite",
+      "tracing-attributes",
+      "tracing-core"
+    ]
+  },
+  {
+    "name": "tracing-attributes",
+    "version": "0.1.31",
+    "features": [],
+    "dependencies": [
+      "proc-macro2",
+      "quote",
+      "syn"
+    ]
+  },
+  {
+    "name": "tracing-core",
+    "version": "0.1.36",
+    "features": [
+      "once_cell",
+      "std"
+    ],
+    "dependencies": [
+      "once_cell"
+    ]
+  },
+  {
+    "name": "unicode-ident",
+    "version": "1.0.24",
+    "features": [],
+    "dependencies": []
+  }
+]

@@ -1,0 +1,207 @@
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+import tempfile
+import tomllib
+
+
+def run(argv, cwd=None, env=None):
+    return subprocess.run(list(map(str, argv)), cwd=cwd, env=env, capture_output=True, text=True, timeout=300)
+
+
+def git(root, *args):
+    result = run(['git', '-C', root, *args])
+    if result.returncode:
+        raise ValueError(result.stderr.strip())
+    return result.stdout.strip()
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+REQUIRED_COMPONENTS = {
+    'bin/lustr', 'bin/lust', 'bin/lust-core', 'bin/cargo', 'lib/liblustr_native_core.so',
+    'libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro',
+}
+
+
+def read_receipt(source, toolchain, sdk, revision):
+    if not re.fullmatch('[0-9a-f]{40}', revision):
+        raise ValueError('lustr revision must be a complete commit ID')
+    if git(source, 'rev-parse', 'HEAD') != revision:
+        raise ValueError('Lustr checkout does not match requested revision')
+    if git(source, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('Lustr checkout contains uncommitted files')
+    tree = git(source, 'rev-parse', 'HEAD^{tree}')
+    pin = tomllib.loads((source / 'upstream/bluefe-core.pin').read_text())
+    receipt = json.loads((toolchain / 'lib/lustr-build.json').read_text())
+    if not isinstance(receipt, dict):
+        raise ValueError('installed build receipt is not an object')
+    if (receipt.get('schema'), receipt.get('source_commit'), receipt.get('source_tree'), receipt.get('rust_source')) != ('lustr-build-v1', revision, tree, pin['source']):
+        raise ValueError('installed build receipt does not match source and Rust SDK')
+    files = receipt.get('sha256')
+    if not isinstance(files, dict) or not REQUIRED_COMPONENTS.issubset(files):
+        raise ValueError('installed build receipt lacks required compiler files')
+    if not (toolchain / 'bin/rustc').samefile(toolchain / 'bin/lustr'):
+        raise ValueError('Cargo compiler entry does not resolve to installed Lustr')
+    installed = {}
+    for name, expected in files.items():
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts or relative.as_posix() != name:
+            raise ValueError('invalid installed file path')
+        if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+            raise ValueError('invalid installed file digest')
+        actual = digest(toolchain / relative)
+        if actual != expected:
+            raise ValueError('installed component digest mismatch for ' + name)
+        installed[name] = actual
+    sdk_files = {'rustc': sdk / 'bin/rustc', 'cargo': sdk / 'bin/cargo',
+                 'driver': sdk / 'lib' / pin['driver_file'], 'llvm': sdk / 'lib' / pin['llvm_file']}
+    sdk_digests = {name: digest(file) for name, file in sdk_files.items()}
+    if any(value != pin[name + '_sha256'] for name, value in sdk_digests.items()):
+        raise ValueError('Rust SDK files differ from Lustr pin')
+    if installed['bin/cargo'] != sdk_digests['cargo']:
+        raise ValueError('installed Cargo differs from pinned SDK')
+    version = run([sdk / 'bin/rustc', '-vV'])
+    if version.returncode or ('commit-hash: ' + pin['source']) not in version.stdout.splitlines():
+        raise ValueError('Rust SDK version disagrees with pin')
+    return dict(source_commit=revision, source_tree=tree, rust_source=pin['source'],
+                installed_sha256=installed, sdk_sha256=sdk_digests)
+
+
+def source(value):
+    return '''fn helper(x: u64) -> u64 { x ^ VALUE }
+async fn compute() -> u64 { helper(std::future::ready(7u64).await) }
+fn main() {
+    use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+    let mut future = pin!(compute());
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = future.as_mut().poll(&mut context) else { unreachable!() };
+    println!("{value}");
+}
+'''.replace('VALUE', str(value))
+
+
+def exercise(toolchain, output):
+    with tempfile.TemporaryDirectory(prefix='bluefe-pairing-') as sockets:
+        return _exercise(toolchain, output, Path(sockets))
+
+
+def _exercise(toolchain, output, sockets):
+    work = output / 'workload'
+    (work / 'src').mkdir(parents=True)
+    (work / 'Cargo.toml').write_text('[package]\nname="bluefe_pairing"\nversion="0.0.0"\nedition="2024"\n[workspace]\n')
+    trace = output / 'entry.jsonl'
+    work_trace = output / 'work.jsonl'
+    environment = dict(os.environ)
+    for key in list(environment):
+        if key.startswith(('CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_BUILD_', 'CARGO_ENCODED_', 'LUST_', 'LUSTR_')) or key in ('RUSTFLAGS', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'RUSTC_BOOTSTRAP', 'LD_LIBRARY_PATH'):
+            del environment[key]
+    environment.update(PATH=str(toolchain / 'bin') + os.pathsep + environment.get('PATH', ''),
+                       RUSTC=str(toolchain / 'bin/rustc'), CARGO_INCREMENTAL='1',
+                       CARGO_TARGET_DIR=str(output / 'target'), LUST_CACHE_DIR=str(output / 'cache'),
+                       LUST_DAEMON_SOCKET=str(sockets / 'daemon.sock'), LUST_DAEMON_IDLE='10',
+                       LUSTR_TRACE_PATH=str(trace), LUSTR_WORK_PATH=str(work_trace))
+    lock = run([toolchain / 'bin/cargo', 'generate-lockfile', '--offline'], cwd=work, env=environment)
+    if lock.returncode:
+        raise ValueError('pairing workload lock generation failed')
+    records = []
+    stages = [('prime', 10), ('noop', 10), ('edit', 11), ('invalid', 'true'), ('repair', 12)]
+    for operation in ('check', 'build'):
+        for stage, value in stages:
+            src = source(value)
+            path = work / 'src/main.rs'
+            if not path.exists() or path.read_text() != src:
+                path.write_text(src)
+            trace.write_text('')
+            work_trace.write_text('')
+            start = time.monotonic_ns()
+            result = run([toolchain / 'bin/cargo', operation, '--frozen', '--message-format=json', '-j2'], cwd=work, env=environment)
+            elapsed = time.monotonic_ns() - start
+            events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+            artifacts = [event for event in events if event.get('reason') == 'compiler-artifact']
+            built = [event['target']['name'] for event in artifacts if not event['fresh']]
+            routes = [json.loads(line) for line in trace.read_text().splitlines()]
+            work_events = [json.loads(line) for line in work_trace.read_text().splitlines()]
+            record = dict(operation=operation, stage=stage, source_sha256=hashlib.sha256(src.encode()).hexdigest(),
+                          elapsed_ns=elapsed, status=result.returncode, built=built,
+                          entry=Counter(event['engine'] + '/' + event['entry'] for event in routes),
+                          work=Counter(event.get('event', 'unknown') for event in work_events),
+                          work_events=work_events)
+            records.append(record)
+            with (output / 'operations.jsonl').open('a') as stream:
+                stream.write(json.dumps(record, sort_keys=True) + '\n')
+            expected = 101 if stage == 'invalid' else 0
+            if result.returncode != expected:
+                (output / 'failure.stderr').write_text(result.stderr)
+                (output / 'failure.stdout').write_text(result.stdout)
+                raise ValueError('unexpected status for ' + operation + '/' + stage)
+            if any(event.get('schema') != 'lustr-work-v1' for event in work_events):
+                raise ValueError('unknown compiler work schema')
+            if stage == 'invalid':
+                messages = [event['message'] for event in events if event.get('reason') == 'compiler-message']
+                if not any(message.get('level') == 'error' and 'bool' in message.get('message', '') for message in messages):
+                    raise ValueError('invalid edit lacks expected type rejection')
+                continue
+            if built != ([] if stage == 'noop' else ['bluefe_pairing']):
+                raise ValueError('unexpected rebuilt targets for ' + operation + '/' + stage)
+            if stage == 'noop' and (routes or work_events):
+                raise ValueError('fresh Cargo request unexpectedly entered the compiler')
+            if stage != 'noop' and not work_events:
+                raise ValueError('compiler did not report work for changed input')
+            if operation == 'build':
+                execution = run([output / 'target/debug/bluefe_pairing'])
+                if execution.returncode or execution.stdout.strip() != str(7 ^ value):
+                    raise ValueError('compiled output disagrees with expected result')
+    # Work observations and dispatch records must agree. Silence or a
+    # conflicting route cannot certify an independently compiled request.
+    independent = all(
+        not ({'rust-driver', 'driver-denied'} & record['work'].keys())
+        and all(key.startswith(('lust/', 'lust-failed/')) for key in record['entry'])
+        and (record['stage'] == 'noop' or bool(record['entry']))
+        and (record['stage'] in ('noop', 'invalid') or record['work'].get('native'))
+        for record in records
+    )
+    return dict(compatibility=True, independent_mixed=independent,
+                full_rust_coverage=False, performance_qualified=False)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--lustr-source', type=Path, required=True)
+    parser.add_argument('--lustr-revision', required=True)
+    parser.add_argument('--sdk', type=Path, required=True)
+    parser.add_argument('--toolchain', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--require-independent', action='store_true')
+    args = parser.parse_args()
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=False)
+    result = dict(schema='bluefe-lustr-pairing-v1', compatibility=False,
+                  independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
+    status = 1
+    try:
+        result.update(read_receipt(args.lustr_source.resolve(), args.toolchain.resolve(), args.sdk.resolve(), args.lustr_revision))
+        result['bluefe_commit'] = git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD')
+        result['bluefe_dirty'] = bool(git(Path(__file__).resolve().parents[1], 'status', '--porcelain', '--untracked-files=all'))
+        result['pairing_script_sha256'] = digest(Path(__file__).resolve())
+        result['bluefe_rust_source'] = tomllib.loads((Path(__file__).resolve().parents[1] / 'upstream/rust.pin').read_text())['revision']
+        result.update(exercise(args.toolchain.resolve(), args.output))
+        status = int(args.require_independent and not result['independent_mixed'])
+    except (ValueError, OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+    (args.output / 'pairing.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    print(json.dumps(result, sort_keys=True))
+    return status
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
