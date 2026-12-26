@@ -100,6 +100,20 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_projection_rejects_an_unreported_compiler_or_driver(self):
+        def command(argv, cwd, env):
+            self.assertEqual(env['LUSTR_DENY_RUST_DRIVER'], '1')
+            if 'generate-lockfile' in argv:
+                self.assertTrue((cwd / 'schema/src/lib.rs').is_file())
+                return SimpleNamespace(returncode=0)
+            Path(env['LUSTR_TRACE_PATH']).write_text('{"engine":"lust"}\n' * 2)
+            Path(env['LUSTR_WORK_PATH']).write_text(
+                '{"schema":"lustr-work-v1","event":"rust-driver","crate":"schema"}\n'
+                '{"schema":"lustr-work-v1","event":"native","crate":"reader"}\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        with patch.object(P, 'run', command), self.assertRaisesRegex(ValueError, 'independent projection work'):
+            P.projection(self.tc, self.sdk, self.root)
+
     def exercise(self, event, wrong_runtime=False, conflict=False):
         out = self.root / 'output'
         out.mkdir()

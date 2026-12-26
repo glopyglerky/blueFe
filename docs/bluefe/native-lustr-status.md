@@ -16,7 +16,13 @@ does not establish that the installed Lustr compiler came from either revision.
 The [pairing workflow](../../.github/workflows/lustr-pairing.yml) constructs a
 specified complete Lustr commit and verifies its installed build receipt,
 compiler and Cargo digests, source tree and Rust SDK against that source's pin.
-It executes checks and builds on an async Cargo program through an initial
+First it compiles a two-crate associated-type projection with the Rust driver
+disabled, changes the provider's referent and checks rejection and repair.
+The separate SDK reader has to consume the emitted metadata and link the
+library. A failed consumer must preserve the last valid executable.
+The record reports this result as `independent_projection`.
+
+It then checks and builds an async Cargo program through an initial
 build, no-op, body edit, type error and repair. Every successful executable must
 produce the expected value. The machine-readable record reports compatibility,
 independent mixed compilation and performance qualification separately.
@@ -25,7 +31,7 @@ The workflow requires independent mixed compilation by default. A complete
 Rust driver event fails that requirement even when all artifacts are correct.
 Disabling the requirement permits a compatibility observation while preserving
 the failed independence field. Neither setting establishes full Rust coverage
-or a performance claim. The fixture has no Cargo dependencies and covers one
+or a performance claim. The async fixture has no Cargo dependencies and covers one
 host profile. Broader application, macro, library, debug and target qualification
 remains necessary.
 

@@ -188,6 +188,87 @@ def _exercise(toolchain, output, sockets):
                 full_rust_coverage=False, performance_qualified=False)
 
 
+def projection(toolchain, sdk, output):
+    """Check a lifetime projection with a strict compiler and a separate SDK reader."""
+    with tempfile.TemporaryDirectory(prefix='bluefe-gat-') as tmp:
+        work = Path(tmp)
+        (work / 'schema/src').mkdir(parents=True)
+        (work / 'src').mkdir()
+        manifest = '[package]\nname="reader"\nversion="0.0.0"\nedition="2024"\n'
+        (work / 'Cargo.toml').write_text(manifest + '[workspace]\n[dependencies]\napi={package="schema",path="schema"}\n')
+        (work / 'schema/Cargo.toml').write_text(manifest.replace('"reader"', '"schema"'))
+        provider = work / 'schema/src/lib.rs'
+        source = """#![no_std]
+pub struct Token;
+pub trait View { type Ref<'a> where Self: 'a; }
+impl View for Token { type Ref<'x> = &'x u32 where Self: 'x; }
+"""
+        provider.write_text(source)
+        consumer = work / 'src/main.rs'
+        consumer.write_text("""use api::{Token, View};
+fn read(x: <Token as View>::Ref<'_>) -> u32 { *x }
+fn main() { println!("{}", read(&23)); }
+""")
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(('CARGO_', 'RUST', 'LUST_', 'LUSTR_', 'LD_LIBRARY_PATH'))}
+        env.update(PATH=str(toolchain / 'bin') + os.pathsep + env['PATH'],
+                   RUSTC=str(toolchain / 'bin/rustc'), CARGO_HOME=str(work / 'cargo'),
+                   CARGO_TARGET_DIR=str(work / 'target'), CARGO_INCREMENTAL='1',
+                   LUST_DAEMON_SOCKET=str(work / 'worker.sock'), LUST_DAEMON_IDLE='10',
+                   LUST_CACHE_DIR=str(work / 'cache'), LUSTR_DENY_RUST_DRIVER='1',
+                   LUSTR_WORK_PATH=str(work / 'work.jsonl'), LUSTR_TRACE_PATH=str(work / 'entry.jsonl'))
+        cargo = toolchain / 'bin/cargo'
+        if run([cargo, 'generate-lockfile', '--offline'], work, env).returncode:
+            raise ValueError('cannot prepare projection workspace')
+        for operation in ('check', 'build'):
+            binary = work / 'target/debug/reader'
+            for stage in ('prime', 'invalid', 'repair'):
+                invalid = stage == 'invalid'
+                provider.write_text(source.replace('u32', 'u64') if invalid else source)
+                previous = digest(binary) if operation == 'build' and invalid else None
+                for name in ('entry', 'work'):
+                    (work / (name + '.jsonl')).write_text('')
+                request = run([cargo, operation, '--frozen', '--message-format=json', '-j2'], work, env)
+                messages = [json.loads(line) for line in request.stdout.splitlines() if line.startswith('{')]
+                facts = [json.loads(line) for line in (work / 'work.jsonl').read_text().splitlines()]
+                entries = [json.loads(line) for line in (work / 'entry.jsonl').read_text().splitlines()]
+                artifacts = [Path(filename) for m in messages if m.get('reason') == 'compiler-artifact'
+                             and m['target']['name'] == 'schema' and not m['fresh'] for filename in m['filenames']]
+                record = dict(operation=operation, stage=stage, status=request.returncode, entries=entries,
+                              work=facts, provider_sha256=digest(provider), consumer_sha256=digest(consumer))
+                with (output / 'projection.jsonl').open('a') as stream:
+                    print(json.dumps(record, sort_keys=True), file=stream)
+                expected = ['lust', 'lust-failed' if invalid else 'lust']
+                if (request.returncode != (101 if invalid else 0) or
+                        [e.get('engine') for e in entries] != expected or
+                        any(f.get('schema') != 'lustr-work-v1' or f.get('event') != 'native' for f in facts) or
+                        [f.get('crate') for f in facts] != (['schema'] if invalid else ['schema', 'reader'])):
+                    (output / 'failure.stderr').write_text(request.stderr)
+                    (output / 'failure.stdout').write_text(request.stdout)
+                    raise ValueError('independent projection work did not match ' + operation + '/' + stage)
+                if invalid and not any(m.get('reason') == 'compiler-message' and
+                                       (m['message'].get('code') or {}).get('code') == 'L0110' for m in messages):
+                    raise ValueError('expected an associated type mismatch')
+                if previous and previous != digest(binary):
+                    raise ValueError('invalid projection overwrote the executable')
+                # This reader is deliberately outside the candidate process, target directory and environment.
+                oracle = [sdk / 'bin/rustc', '--edition=2024', consumer, '-o', work / 'independent']
+                if operation == 'check':
+                    oracle.append('--emit=metadata')
+                for extension in (['.rmeta'] if operation == 'check' else ['.rmeta', '.rlib']):
+                    artifact, = [p for p in artifacts if p.suffix == extension]
+                    oracle.extend(['--extern', 'api=' + str(artifact)])
+                reference = run(oracle, work, {k: v for k, v in os.environ.items() if k != 'LD_LIBRARY_PATH'})
+                if reference.returncode != int(invalid) or (invalid and 'E0308' not in reference.stderr):
+                    raise ValueError('independent metadata reader disagreed: ' + reference.stderr[-800:])
+                if operation == 'build' and not invalid:
+                    for program in (binary, work / 'independent'):
+                        execution = run([program])
+                        if execution.returncode or execution.stdout != '23\n':
+                            raise ValueError('projection execution disagreed')
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--lustr-source', type=Path, required=True)
@@ -200,7 +281,7 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
     result = dict(schema='bluefe-lustr-pairing-v1', compatibility=False,
-                  independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
+                  independent_projection=False, independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
     status = 1
     try:
         result.update(read_receipt(args.lustr_source.resolve(), args.toolchain.resolve(), args.sdk.resolve(), args.lustr_revision))
@@ -208,6 +289,7 @@ def main():
         result['bluefe_dirty'] = bool(git(Path(__file__).resolve().parents[1], 'status', '--porcelain', '--untracked-files=all'))
         result['pairing_script_sha256'] = digest(Path(__file__).resolve())
         result['bluefe_rust_source'] = bluefe_revision(Path(__file__).resolve().parents[1] / 'upstream/rust.pin')
+        result['independent_projection'] = projection(args.toolchain.resolve(), args.sdk.resolve(), args.output)
         result.update(exercise(args.toolchain.resolve(), args.output))
         status = int(args.require_independent and not result['independent_mixed'])
     except (ValueError, OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
