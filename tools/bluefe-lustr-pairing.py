@@ -22,6 +22,18 @@ def git(root, *args):
     return result.stdout.strip()
 
 
+def bluefe_revision(path):
+    # Rust source paths are literal keys in the upstream guard's pin format.
+    fields = [line for line in path.read_text().splitlines()
+              if line.partition('=')[0].strip() == 'revision']
+    if len(fields) != 1:
+        raise ValueError('missing or ambiguous blueFe revision')
+    value = tomllib.loads(fields[0])['revision']
+    if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{40}', value):
+        raise ValueError('invalid blueFe revision')
+    return value
+
+
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -193,7 +205,7 @@ def main():
         result['bluefe_commit'] = git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD')
         result['bluefe_dirty'] = bool(git(Path(__file__).resolve().parents[1], 'status', '--porcelain', '--untracked-files=all'))
         result['pairing_script_sha256'] = digest(Path(__file__).resolve())
-        result['bluefe_rust_source'] = tomllib.loads((Path(__file__).resolve().parents[1] / 'upstream/rust.pin').read_text())['revision']
+        result['bluefe_rust_source'] = bluefe_revision(Path(__file__).resolve().parents[1] / 'upstream/rust.pin')
         result.update(exercise(args.toolchain.resolve(), args.output))
         status = int(args.require_independent and not result['independent_mixed'])
     except (ValueError, OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:

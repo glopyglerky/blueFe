@@ -50,6 +50,14 @@ class PairingTests(unittest.TestCase):
         with patch.object(P, 'git', git), patch.object(P, 'run', return_value=SimpleNamespace(returncode=0, stdout='commit-hash: ' + self.rust)):
             return P.read_receipt(self.source, self.tc, self.sdk, self.rev)
 
+    def test_actual_source_pin_and_ambiguous_revision(self):
+        pin = Path(__file__).resolve().parents[1] / 'upstream/rust.pin'
+        self.assertRegex(P.bluefe_revision(pin), r'^[0-9a-f]{40}$')
+        copy = self.root / 'duplicate.pin'
+        copy.write_text(pin.read_text() + f'\nrevision = "{self.rev}"\n')
+        with self.assertRaises(ValueError):
+            P.bluefe_revision(copy)
+
     def test_matching_receipt(self):
         self.assertEqual(self.check()['rust_source'], self.rust)
 
