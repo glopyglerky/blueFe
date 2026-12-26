@@ -1,0 +1,13 @@
+{
+  "schema": "bluefe-solver-isolation-v1",
+  "dependency_isolation": true,
+  "lustr_integration": false,
+  "semantic_qualification": false,
+  "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "donor_compiler_tree": "9bb98adca40010656ac057f2c4103cf72f5cdc6f",
+  "compiler_packages": 8,
+  "external_packages": 22,
+  "rustc_sha256": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de",
+  "cargo_sha256": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+  "lock_sha256": "7ec2b15b85f04971506029277eba7bfcf39337e345d19d2fe43edeb0af580046"
+}

@@ -1,0 +1,137 @@
+name: Lustr source and SDK pairing
+on:
+  pull_request:
+    paths:
+      - 'tools/*lustr-pairing.py'
+      - 'tools/*lustr-project.py'
+      - 'tools/*solver-isolation.py'
+      - 'tools/solver-isolation/**'
+      - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
+      - 'upstream/rust.pin'
+      - '.github/workflows/lustr-pairing.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/*lustr-pairing.py'
+      - 'tools/*lustr-project.py'
+      - 'tools/*solver-isolation.py'
+      - 'tools/solver-isolation/**'
+      - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
+      - 'upstream/rust.pin'
+      - '.github/workflows/lustr-pairing.yml'
+  workflow_dispatch:
+    inputs:
+      lustr_revision:
+        description: Complete Lustr commit to construct and test
+        type: string
+        required: true
+      require_independent:
+        description: Require the mixed workload to avoid the complete Rust driver
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tools/test-bluefe-lustr-pairing.py
+          python3 tools/test-bluefe-lustr-project.py
+          python3 tools/test-bluefe-solver-isolation.py
+  installed:
+    if: github.event_name == 'workflow_dispatch'
+    needs: controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-09
+      CARGO_BUILD_JOBS: '2'
+      REQUESTED_LUSTR_REVISION: ${{ inputs.lustr_revision }}
+      REQUIRE_INDEPENDENT: ${{ inputs.require_independent }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: blueFe
+      - name: Validate requested source revision
+        run: python3 -c 'import os,re; assert re.fullmatch("[0-9a-f]{40}", os.environ["REQUESTED_LUSTR_REVISION"])'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: glopyglerky/lustr
+          ref: ${{ inputs.lustr_revision }}
+          path: lustr-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TinyCC/tinycc
+          ref: 43c7708b85681a2fd4451c8a541af4494a8919b2
+          path: tinycc-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: t3dotgg/lust-lang
+          ref: 240e08d91d4aed0299639f6f11fd522912b248f9
+          path: lust-reference
+          persist-credentials: false
+      - name: Install SDK with compiler development libraries
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev --component llvm-tools-preview
+      - name: Verify protected blueFe source
+        working-directory: blueFe
+        run: |
+          rustc --edition=2024 tools/bluefe-rust-upstream-check.rs -o "$RUNNER_TEMP/bluefe-rust-upstream-check"
+          "$RUNNER_TEMP/bluefe-rust-upstream-check"
+      - name: Prepare native dependency and locked Cargo registry
+        working-directory: lustr-source
+        run: |
+          rustc --edition=2024 tools/build-tinycc-pic.rs -o "$RUNNER_TEMP/build-tinycc"
+          "$RUNNER_TEMP/build-tinycc" "$GITHUB_WORKSPACE/tinycc-source" "$RUNNER_TEMP/tinycc"
+          cargo fetch --locked --manifest-path Cargo.toml
+          cargo fetch --locked --manifest-path compiler/native/Cargo.toml
+          cargo fetch --locked --manifest-path crates/lustr-native-core/Cargo.toml
+      - name: Construct the requested compiler
+        working-directory: lustr-source
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/lust-reference/.git/objects
+        run: |
+          rustc --edition=2024 tools/build-native-toolchain.rs -o "$RUNNER_TEMP/build-lustr"
+          "$RUNNER_TEMP/build-lustr" "$GITHUB_WORKSPACE/lustr-source" --current-sdk "$RUNNER_TEMP/tinycc/install" "$RUNNER_TEMP/lustr-package" --release
+      - name: Isolate the pinned trait solver outside the full driver
+        run: |
+          sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
+          revision="$(python3 -c 'import tomllib; print(tomllib.load(open("lustr-source/upstream/bluefe-core.pin", "rb"))["source"])')"
+          git -C blueFe fetch --depth=1 --no-tags https://github.com/rust-lang/rust.git "$revision"
+          python3 blueFe/tools/bluefe-solver-isolation.py \
+            --lustr-source "$GITHUB_WORKSPACE/lustr-source" \
+            --git-source "$GITHUB_WORKSPACE/blueFe" \
+            --sdk "$sdk" \
+            --output "$RUNNER_TEMP/solver-isolation"
+      - name: Verify installed identities and execute changed Cargo inputs
+        run: |
+          sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
+          independent=()
+          if [ "$REQUIRE_INDEPENDENT" = true ]; then independent+=(--require-independent); fi
+          python3 blueFe/tools/bluefe-lustr-pairing.py \
+            --lustr-source "$GITHUB_WORKSPACE/lustr-source" \
+            --lustr-revision "$REQUESTED_LUSTR_REVISION" \
+            --sdk "$sdk" \
+            --toolchain "$RUNNER_TEMP/lustr-package/toolchain" \
+            --output "$RUNNER_TEMP/lustr-pairing" \
+            "${independent[@]}"
+      - name: Retain pairing evidence and constructor failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lustr-pairing
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/lustr-pairing/*.json
+            ${{ runner.temp }}/lustr-pairing/*.jsonl
+            ${{ runner.temp }}/lustr-pairing/failure.*
+            ${{ runner.temp }}/solver-isolation/*.json
+            ${{ runner.temp }}/solver-isolation/check.*
+            ${{ runner.temp }}/lustr-package/logs
+            ${{ runner.temp }}/lustr-package/COMPONENTS.txt
