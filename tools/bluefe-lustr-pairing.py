@@ -122,9 +122,11 @@ def _exercise(toolchain, output, sockets):
                        CARGO_TARGET_DIR=str(output / 'target'), LUST_CACHE_DIR=str(output / 'cache'),
                        LUST_DAEMON_SOCKET=str(sockets / 'daemon.sock'), LUST_DAEMON_IDLE='10',
                        LUSTR_TRACE_PATH=str(trace), LUSTR_WORK_PATH=str(work_trace))
+    # Cargo validates the manifest target even for lockfile generation.
+    (work / 'src/main.rs').write_text(source(10))
     lock = run([toolchain / 'bin/cargo', 'generate-lockfile', '--offline'], cwd=work, env=environment)
     if lock.returncode:
-        raise ValueError('pairing workload lock generation failed')
+        raise ValueError('pairing workload lock generation failed: ' + lock.stderr.strip())
     records = []
     stages = [('prime', 10), ('noop', 10), ('edit', 11), ('invalid', 'true'), ('repair', 12)]
     for operation in ('check', 'build'):

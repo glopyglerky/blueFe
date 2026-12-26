@@ -106,6 +106,7 @@ class PairingTests(unittest.TestCase):
         last = {}
         def command(argv, cwd=None, env=None):
             if 'generate-lockfile' in argv:
+                self.assertEqual((cwd / 'src/main.rs').read_text(), P.source(10))
                 return SimpleNamespace(returncode=0)
             if len(argv) == 1:
                 return SimpleNamespace(returncode=0, stdout=str(999 if wrong_runtime else 7 ^ last['value']))
