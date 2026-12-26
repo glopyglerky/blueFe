@@ -3,15 +3,21 @@ on:
   pull_request:
     paths:
       - 'tools/*lustr-pairing.py'
+      - 'tools/*lustr-project.py'
       - 'tools/*solver-isolation.py'
       - 'tools/solver-isolation/**'
+      - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
+      - 'upstream/rust.pin'
       - '.github/workflows/lustr-pairing.yml'
   push:
     branches: [main]
     paths:
       - 'tools/*lustr-pairing.py'
+      - 'tools/*lustr-project.py'
       - 'tools/*solver-isolation.py'
       - 'tools/solver-isolation/**'
+      - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
+      - 'upstream/rust.pin'
       - '.github/workflows/lustr-pairing.yml'
   workflow_dispatch:
     inputs:
@@ -34,6 +40,7 @@ jobs:
           persist-credentials: false
       - run: |
           python3 tools/test-bluefe-lustr-pairing.py
+          python3 tools/test-bluefe-lustr-project.py
           python3 tools/test-bluefe-solver-isolation.py
   installed:
     if: github.event_name == 'workflow_dispatch'

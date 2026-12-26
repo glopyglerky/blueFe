@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -12,6 +13,22 @@ class ClosureTests(unittest.TestCase):
         names = sorted(S.EXPECTED) + ['solver-dependency-audit']
         return dict(packages=[dict(id=name, name=name, version='0.0.0') for name in names],
                     resolve=dict(nodes=[dict(id=name, features=[], dependencies=[]) for name in names]))
+
+    def test_external_features_and_edges_are_bound(self):
+        evidence = Path(__file__).resolve().parents[1] / 'docs/bluefe/measurements/2026-12-26-solver-isolation'
+        pin = json.loads((evidence / 'isolation.json').read_text())
+        graph = json.loads((evidence / 'graph.json').read_text())
+        def verify():
+            S.verify_snapshot(graph, pin['rust_source'], pin['donor_compiler_tree'], pin['lock_sha256'])
+        verify()
+        for field in ('features', 'dependencies'):
+            graph[0][field].append('unexpected')
+            with self.assertRaises(ValueError):
+                verify()
+            graph[0][field].pop()
+        pin['rust_source'] = 'f' * 40
+        with self.assertRaises(ValueError):
+            verify()
 
     def test_exact_compiler_closure(self):
         self.assertEqual(len(S.graph(self.metadata())), 9)

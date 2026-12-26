@@ -184,7 +184,37 @@ def _exercise(toolchain, output, sockets):
         and (record['stage'] in ('noop', 'invalid') or record['work'].get('native'))
         for record in records
     )
-    return dict(compatibility=True, independent_mixed=independent,
+    # Change the program and start with an empty target, cache and worker.
+    # A previously built executable cannot satisfy this independent request.
+    (work / 'src/main.rs').write_text(source(13))
+    target = output / 'strict-target'
+    strict_env = dict(environment, LUSTR_DENY_RUST_DRIVER='1', CARGO_TARGET_DIR=str(target),
+                      LUST_CACHE_DIR=str(output / 'strict-cache'), LUST_DAEMON_SOCKET=str(sockets / 'strict.sock'))
+    trace.write_text('')
+    work_trace.write_text('')
+    strict = run([toolchain / 'bin/cargo', 'build', '--frozen', '--message-format=json', '-j2'],
+                 cwd=work, env=strict_env)
+    facts = [json.loads(line) for line in work_trace.read_text().splitlines()]
+    paths = [json.loads(line) for line in trace.read_text().splitlines()]
+    (output / 'strict.json').write_text(json.dumps(dict(status=strict.returncode, work=facts, entries=paths),
+                                                   indent=2, sort_keys=True) + '\n')
+    if any(f.get('schema') != 'lustr-work-v1' or f.get('event') == 'rust-driver' for f in facts):
+        raise ValueError('Rust driver entered or unknown evidence while explicitly forbidden')
+    binary = target / 'debug/bluefe_pairing'
+    if strict.returncode == 0:
+        if not paths or any(p.get('engine') != 'lust' for p in paths) or not facts or any(
+                f.get('event') != 'native' or f.get('crate') != 'bluefe_pairing' or f.get('role') != 'build'
+                for f in facts):
+            raise ValueError('strict build lacks independent work')
+        execution = run([binary])
+        if execution.returncode or execution.stdout.strip() != str(7 ^ 13):
+            raise ValueError('strict runtime result differs')
+    elif strict.returncode != 101 or binary.exists() or not any(f.get('event') == 'driver-denied' for f in facts):
+        (output / 'failure.stderr').write_text(strict.stderr)
+        (output / 'failure.stdout').write_text(strict.stdout)
+        raise ValueError('strict build failed without a recorded refusal')
+    return dict(compatibility=True, independent_mixed=independent and strict.returncode == 0,
+                strict_mixed_build=strict.returncode == 0,
                 full_rust_coverage=False, performance_qualified=False)
 
 

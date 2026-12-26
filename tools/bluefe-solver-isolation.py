@@ -29,6 +29,15 @@ def graph(data):
     return sorted(result, key=lambda p: p['name'])
 
 
+def verify_snapshot(closure, revision, tree, lock_digest):
+    evidence = Path(__file__).resolve().parents[1] / 'docs/bluefe/measurements/2026-12-26-solver-isolation'
+    identity = json.loads((evidence / 'isolation.json').read_text())
+    if (revision, tree, lock_digest) != (identity['rust_source'], identity['donor_compiler_tree'], identity['lock_sha256']):
+        raise ValueError('solver source, compiler tree or package lock changed')
+    if closure != json.loads((evidence / 'graph.json').read_text()):
+        raise ValueError('resolved edges, versions or features changed')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--lustr-source', required=True, type=Path)
@@ -79,8 +88,10 @@ def main():
             raise ValueError('solver metadata failed')
         closure = graph(json.loads(meta.stdout))
         (out / 'graph.json').write_text(json.dumps(closure, indent=2) + '\n')
+        tree = PAIR.git(args.git_source, 'rev-parse', revision + ':compiler')
+        verify_snapshot(closure, revision, tree, PAIR.digest(work / 'Cargo.lock'))
         result.update(dependency_isolation=True, rust_source=revision,
-                      donor_compiler_tree=PAIR.git(args.git_source, 'rev-parse', revision + ':compiler'),
+                      donor_compiler_tree=tree,
                       compiler_packages=len(EXPECTED), external_packages=len(closure)-len(EXPECTED)-1,
                       rustc_sha256=pin['rustc_sha256'], cargo_sha256=pin['cargo_sha256'],
                       lock_sha256=PAIR.digest(work / 'Cargo.lock'))

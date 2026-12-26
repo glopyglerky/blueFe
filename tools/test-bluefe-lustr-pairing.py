@@ -130,9 +130,15 @@ class PairingTests(unittest.TestCase):
             fresh = last.get('text') == text and last.get('op') == argv[1]
             last.update(text=text, op=argv[1], value=value)
             self.assertEqual(Path(env['RUSTC']), self.tc / 'bin/rustc')
+            forbid = env.get('LUSTR_DENY_RUST_DRIVER') == '1'
+            if forbid:
+                self.assertTrue(env['CARGO_TARGET_DIR'].endswith('/strict-target'))
+                if event != 'native' or conflict:
+                    Path(env['LUSTR_WORK_PATH']).write_text(json.dumps(dict(schema='lustr-work-v1', event='driver-denied')))
+                    return SimpleNamespace(returncode=101, stdout='', stderr='')
             route = dict(engine='lust', entry='daemon') if event == 'native' and not conflict else dict(engine='lustr', entry='rust-complement')
             Path(env['LUSTR_TRACE_PATH']).write_text('' if fresh else json.dumps(route) + '\n')
-            Path(env['LUSTR_WORK_PATH']).write_text('' if fresh else json.dumps(dict(schema='lustr-work-v1', event=event)) + '\n')
+            Path(env['LUSTR_WORK_PATH']).write_text('' if fresh else json.dumps(dict(schema='lustr-work-v1', event=event, crate='bluefe_pairing', role=argv[1])) + '\n')
             events = [dict(reason='compiler-message', message=dict(level='error', message='expected u64, found bool'))] if invalid else [dict(reason='compiler-artifact', target=dict(name='bluefe_pairing'), fresh=fresh)]
             return SimpleNamespace(returncode=101 if invalid else 0, stdout='\n'.join(map(json.dumps, events)), stderr='')
         with patch.object(P, 'run', command):
@@ -142,6 +148,7 @@ class PairingTests(unittest.TestCase):
         result = self.exercise('rust-driver')
         self.assertTrue(result['compatibility'])
         self.assertFalse(result['independent_mixed'])
+        self.assertFalse(result['strict_mixed_build'])
         self.assertFalse(result['full_rust_coverage'])
         self.assertFalse(result['performance_qualified'])
 

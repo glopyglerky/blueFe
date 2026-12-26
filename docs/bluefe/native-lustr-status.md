@@ -27,7 +27,10 @@ build, no-op, body edit, type error and repair. Every successful executable must
 produce the expected value. The machine-readable record reports compatibility,
 independent mixed compilation and performance qualification separately.
 
-The workflow requires independent mixed compilation by default. A complete
+A second build changes the helper and uses an empty target directory, cache
+and worker with driver entry forbidden. It records the attempted operation
+even if the compiler refuses it. An existing executable cannot satisfy this
+check. The workflow requires independent mixed compilation by default. A complete
 Rust driver event fails that requirement even when all artifacts are correct.
 Disabling the requirement permits a compatibility observation while preserving
 the failed independence field. Neither setting establishes full Rust coverage
@@ -44,6 +47,41 @@ check requires the reviewed eight compiler crates and rejects added compiler
 crates or enabled nightly features. This demonstrates an isolated build
 boundary. Solving Lustr obligations, mapping inference and lifetime facts and
 integrating the provider and consumer remain separate work.
+
+### Replay real project edits
+
+Use [the project runner](../../tools/bluefe-lustr-project.py) on trusted local
+Git repositories. Each case needs a full commit ID, a library package name,
+a relative source path and a unique string replacement that should compile.
+The runner extracts the commit into an empty directory and uses frozen
+Cargo inputs. Build scripts and proc macros execute with local permissions.
+Keep the case file and failure logs private. Prime the Cargo registry for
+these commits first.
+
+```json
+[{
+  "repository": "/absolute/path/to/repository",
+  "revision": "0000000000000000000000000000000000000000",
+  "package": "example-lib",
+  "source": "src/lib.rs",
+  "before": "input.len() == 64",
+  "after": "input.len() == 0x40"
+}]
+```
+
+```sh
+python3 tools/bluefe-lustr-project.py --cases "$CASES" \
+  --lustr-source "$LUSTR" --lustr-revision "$(git -C "$LUSTR" rev-parse HEAD)" \
+  --toolchain "$PACKAGE/toolchain" --sdk "$SDK" --output "$NEW_OUTPUT" \
+  --require-independent
+```
+
+The matched SDK and Lustr each perform a clean library check, a no-op, the
+edit and its reversal. The SDK side sets its own library search path for
+nested rustc-dev queries. Lustr uses its installed loader paths. The edited
+target must rebuild exactly once, with no unrelated rebuilds. The summary
+and per-operation records distinguish successful checks from native ownership.
+One observation per stage cannot establish a speed advantage.
 
 ## Rust source baseline
 
