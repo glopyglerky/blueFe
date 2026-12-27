@@ -65,7 +65,10 @@ check can yield a successful native-only exit with `async_status` set to
 `unsupported`. The report retains `async_error`, `async.stdout` and
 `async.stderr`. Compatibility, mixed independence, full coverage and
 performance qualification stay false. Adding `--require-independent` still
-requires the full mixed workload to pass. The default workflow is unchanged.
+requires the full mixed workload to pass. Select `native_only` in the pairing workflow
+to construct this package and run the same checks. The independent mixed
+requirement stays on by default. Disabling it allows a scoped result while
+retaining the async diagnostic and the failed independence field.
 
 Run `BLUEFE_TEST_SDK="$SDK" python3 tools/test-bluefe-lustr-pairing.py` to
 include the SDK fixture and the check for executable replacement after an error.

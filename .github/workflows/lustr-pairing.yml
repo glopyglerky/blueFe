@@ -25,6 +25,10 @@ on:
         description: Complete Lustr commit to construct and test
         type: string
         required: true
+      native_only:
+        description: Omit the Rust driver from the package and run the independent library checks
+        type: boolean
+        default: false
       require_independent:
         description: Require the mixed workload to avoid the complete Rust driver
         type: boolean
@@ -51,6 +55,7 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-11-09
       CARGO_BUILD_JOBS: '2'
       REQUESTED_LUSTR_REVISION: ${{ inputs.lustr_revision }}
+      NATIVE_ONLY: ${{ inputs.native_only }}
       REQUIRE_INDEPENDENT: ${{ inputs.require_independent }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -98,7 +103,9 @@ jobs:
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/lust-reference/.git/objects
         run: |
           rustc --edition=2024 tools/build-native-toolchain.rs -o "$RUNNER_TEMP/build-lustr"
-          "$RUNNER_TEMP/build-lustr" "$GITHUB_WORKSPACE/lustr-source" --current-sdk "$RUNNER_TEMP/tinycc/install" "$RUNNER_TEMP/lustr-package" --release
+          mode=()
+          if [ "$NATIVE_ONLY" = true ]; then mode+=(--native-only); fi
+          "$RUNNER_TEMP/build-lustr" "$GITHUB_WORKSPACE/lustr-source" --current-sdk "$RUNNER_TEMP/tinycc/install" "$RUNNER_TEMP/lustr-package" --release "${mode[@]}"
       - name: Isolate the pinned trait solver outside the full driver
         run: |
           sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
@@ -113,6 +120,7 @@ jobs:
         run: |
           sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
           independent=()
+          if [ "$NATIVE_ONLY" = true ]; then independent+=(--native-only); fi
           if [ "$REQUIRE_INDEPENDENT" = true ]; then independent+=(--require-independent); fi
           python3 blueFe/tools/bluefe-lustr-pairing.py \
             --lustr-source "$GITHUB_WORKSPACE/lustr-source" \
@@ -131,6 +139,8 @@ jobs:
             ${{ runner.temp }}/lustr-pairing/*.json
             ${{ runner.temp }}/lustr-pairing/*.jsonl
             ${{ runner.temp }}/lustr-pairing/failure.*
+            ${{ runner.temp }}/lustr-pairing/async.*
+            ${{ runner.temp }}/lustr-pairing/library.stderr
             ${{ runner.temp }}/solver-isolation/*.json
             ${{ runner.temp }}/solver-isolation/check.*
             ${{ runner.temp }}/lustr-package/logs
