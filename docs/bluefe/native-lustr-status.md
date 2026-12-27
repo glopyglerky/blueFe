@@ -73,7 +73,17 @@ The consumer binds a nested async call's output to a typed local after
 polling its child. The scalar purity checker does not certify async frames
 or record layouts.
 
-To time the same provider and consumer, pass `--record-edits 24` with
+Strict pairing also exercises a generic record and an inherent method
+in the same async consumer. The client polls two children. Each child
+returns pending once. Between them the client stores a counter inside
+a generic message, then consumes the counter through its imported method.
+The provider changes the method argument from `u32` to `bool` while the
+client stays unchanged. Both compilers must reject the consumer and keep
+the previous binary. The repair changes addition to subtraction, so a stale
+executable cannot pass. The expected outputs in `frames.jsonl` are 42 and
+38. This gate requires the Lustr changes in [dfa29490](https://github.com/glopyglerky/lustr/commit/dfa29490ec879961a5d890fc39a80d3e03346d5b).
+
+To time the original record provider and consumer, pass `--record-edits 24` with
 `--native-only --require-independent`. This adds a separate check and build
 experiment after the correctness gates. Each compiler uses a fresh workspace
 per operation. A prime excluded from the summary builds the provider and

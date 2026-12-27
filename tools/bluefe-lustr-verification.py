@@ -44,6 +44,7 @@ COUNTDOWN = """fn drain(mut n: u32) -> u32 {
 }
 fn main() { let _ok = policy::accept(drain(0)); }
 """
+STRIDE = COUNTDOWN.replace('n != 0', 'n >= 7').replace('n -= 1', 'n -= 7')
 # The concrete input terminates immediately in both versions. The contract
 # must still reject the version that can stall for other inputs.
 CASES = (
@@ -58,6 +59,10 @@ CASES = (
     Case('countdown', POLICY, COUNTDOWN),
     Case('countdown-stalled', POLICY, COUNTDOWN.replace('n -= 1', 'n = n.wrapping_sub(0)'), 'verification'),
     Case('countdown-repair', POLICY, COUNTDOWN.replace('drain(0)', 'drain(255)')),
+    Case('stride', POLICY, STRIDE),
+    Case('stride-overshoot', POLICY, STRIDE.replace('n -= 7', 'n -= 8'), 'verification'),
+    Case('stride-weakened', POLICY, STRIDE.replace('n >= 7', 'n >= 6'), 'verification'),
+    Case('stride-repair', POLICY, STRIDE.replace('n >= 7', '6 < n').replace('drain(0)', 'drain(255)')),
     Case('argument-type', POLICY, MAIN.replace('42', 'true'), 'type'),
     Case('argument-repair', POLICY, MAIN),
     Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),

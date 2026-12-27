@@ -268,6 +268,18 @@ class PairingTests(unittest.TestCase):
                 self.assertEqual(build['stdout'], '42\n' if build['stage'] == 'prime' else '43\n')
         self.assertNotEqual(rows[1]['binary_sha256'], rows[-1]['binary_sha256'])
 
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
+    def test_method_type_edit_with_a_generic_record_across_suspension(self):
+        P.record_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False, frames=True)
+        rows = list(map(json.loads, (self.root / 'frames.jsonl').read_text().splitlines()))
+        self.assertEqual([row['stage'] for row in rows], ['prime', 'prime', 'invalid', 'invalid', 'repair', 'repair'])
+        self.assertEqual(len({row['consumer_sha256'] for row in rows}), 1)
+        self.assertEqual(len({row['provider_sha256'] for row in rows}), 3)
+        self.assertEqual((rows[1]['stdout'], rows[-1]['stdout']), ('42\n', '38\n'))
+        for row in rows[2:4]:
+            self.assertIn('E0308', row['error_codes'])
+            self.assertEqual(row['binary_sha256'], rows[1]['binary_sha256'])
+
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK') and os.environ.get('BLUEFE_TEST_NATIVE'),
                          'requires BLUEFE_TEST_NATIVE and BLUEFE_TEST_SDK')
     def test_paired_record_timings_require_changed_native_consumer_outputs(self):

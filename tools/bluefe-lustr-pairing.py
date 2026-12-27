@@ -457,6 +457,44 @@ fn main() {
 """
 
 
+FRAME_PROVIDER = """#![no_std]
+pub struct Message<T> { pub body: T }
+pub struct Counter { pub value: u32 }
+impl Counter {
+    pub fn advance(self, delta: u32) -> u32 { self.value.wrapping_add(delta) }
+}
+"""
+FRAME_CLIENT = """use std::{future::{poll_fn, Future}, task::{Context, Poll, Waker}};
+fn delay(n: u32) -> impl Future<Output = u32> {
+    let mut waiting = true;
+    poll_fn(move |cx| {
+        if waiting {
+            waiting = false;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(n)
+        }
+    })
+}
+async fn read() -> u32 {
+    let first: u32 = delay(40).await;
+    let message: replies::Message<replies::Counter> =
+        replies::Message { body: replies::Counter { value: first } };
+    let delta: u32 = delay(2).await;
+    message.body.advance(delta)
+}
+fn main() {
+    let mut future = Box::pin(read());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(value) = future.as_mut().poll(&mut cx) else { unreachable!() };
+    println!("{value}");
+}
+"""
+
+
 def record_workspace(toolchain, work, native):
     (work / 'src').mkdir()
     (work / 'Cargo.toml').write_text('[package]\nname="replies"\nversion="0.0.0"\nedition="2024"\n'
@@ -474,16 +512,24 @@ def record_workspace(toolchain, work, native):
     return cargo, env, provider, client, binary
 
 
-def record_run(toolchain, output, *, native):
-    """Change the provider's field type under an unchanged async consumer."""
+def record_run(toolchain, output, *, native, frames=False):
+    """Change the provider's signature under an unchanged async consumer."""
     lane = 'native' if native else 'sdk'
     with tempfile.TemporaryDirectory(prefix='bluefe-records-') as tmp:
         work = Path(tmp)
         cargo, env, provider, client, binary = record_workspace(toolchain, work, native)
         previous = None
-        for stage, definition in [('prime', RECORD), ('invalid', RECORD.replace('code: u32', 'code: bool')),
-                                  ('repair', RECORD.replace('pub code: u32, pub valid: bool',
-                                                            'pub valid: bool, pub code: u32').replace('{ 42 }', '{ 43 }'))]:
+        if frames:
+            client.write_text(FRAME_CLIENT)
+            stages = [('prime', FRAME_PROVIDER),
+                      ('invalid', FRAME_PROVIDER.replace('delta: u32', 'delta: bool')
+                       .replace('self.value.wrapping_add(delta)', 'if delta { self.value } else { 0 }')),
+                      ('repair', FRAME_PROVIDER.replace('wrapping_add', 'wrapping_sub'))]
+        else:
+            stages = [('prime', RECORD), ('invalid', RECORD.replace('code: u32', 'code: bool')),
+                      ('repair', RECORD.replace('pub code: u32, pub valid: bool',
+                                                'pub valid: bool, pub code: u32').replace('{ 42 }', '{ 43 }'))]
+        for stage, definition in stages:
             provider.write_text(definition)
             bad = stage == 'invalid'
             for operation in ('check', 'build'):
@@ -491,7 +537,7 @@ def record_run(toolchain, output, *, native):
                 record.update(lane=lane, stage=stage, operation=operation, provider_sha256=digest(provider),
                               consumer_sha256=digest(client), binary_sha256=digest(binary) if binary.is_file() else None)
                 try:
-                    if client.read_text() != RECORD_CLIENT or provider.read_text() != definition:
+                    if client.read_text() != (FRAME_CLIENT if frames else RECORD_CLIENT) or provider.read_text() != definition:
                         raise ValueError('changed record source')
                     expected = ['replies'] if bad else ['replies', 'decode']
                     if request.returncode != (101 if bad else 0) or record['built'] != expected:
@@ -510,7 +556,7 @@ def record_run(toolchain, output, *, native):
                     elif operation == 'build':
                         execution = run([binary], work, env)
                         record['stdout'] = execution.stdout
-                        expected_output = '42\n' if stage == 'prime' else '43\n'
+                        expected_output = '42\n' if stage == 'prime' else ('38\n' if frames else '43\n')
                         if execution.returncode or execution.stdout != expected_output or record['binary_sha256'] == previous:
                             raise ValueError('invalid or stale async record result')
                         previous = record['binary_sha256']
@@ -519,13 +565,15 @@ def record_run(toolchain, output, *, native):
                     (output / 'records.stdout').write_text(request.stdout)
                     raise ValueError(f'{lane}/{operation}/{stage}: {error}') from error
                 finally:
-                    with (output / 'records.jsonl').open('a') as stream:
+                    with (output / ('frames.jsonl' if frames else 'records.jsonl')).open('a') as stream:
                         print(json.dumps(record, sort_keys=True), file=stream)
 
 
 def record_pair(toolchain, sdk, output):
     record_run(sdk, output, native=False)
     record_run(toolchain, output, native=True)
+    record_run(sdk, output, native=False, frames=True)
+    record_run(toolchain, output, native=True, frames=True)
     return True
 
 

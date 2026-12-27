@@ -52,9 +52,9 @@ The proof checks a restricted property of Lustr's typed intermediate code.
 For example, unsigned division under an effective zero guard can pass.
 A type mismatch, inverted guard, unchecked division, output operation,
 unproved cycle or unknown effect blocks certification. A straight-line
-unsigned countdown can pass when a nonzero guard dominates the one
-decrement on every iteration and the compiler proves the remaining graph
-terminates. This does not establish the
+unsigned countdown can pass when a guard guarantees at least the
+positive constant step before each decrement, the counter has no other
+writes in the body, and the remaining control flow provably terminates. This does not establish the
 program's business rules, safety of a deployed service, correctness of
 lowering or correctness of the machine code. Cargo configuration and the
 local filesystem must be trusted. The compiler and checkers are described
@@ -68,8 +68,11 @@ effects even when the SDK correctly accepts them as ordinary Rust. The
 countdown control calls its function with zero. Replacing its decrement
 by subtraction of zero cannot affect that execution, but creates a stalled
 loop for every positive input. Only the verification lane must reject the
-edit. The repair also executes the loop from 255. Both
-lanes reject invalid types, preserve the previous binary on failures and
+edit. The repair also executes the loop from 255. The stride control
+subtracts seven under `n >= 7`. It separately weakens the guard to six
+and increases the step to eight. The native verifier must refuse both
+edits even though the caller passes zero. The repair exercises `6 < n`
+from 255. Both lanes reject invalid types, preserve the previous binary on failures and
 execute repaired programs. A Cargo no-op must dispatch no compiler and
 emit no new proof. Both lanes write records to `verification.jsonl`.
 
