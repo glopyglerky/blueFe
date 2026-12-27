@@ -269,7 +269,7 @@ class PairingTests(unittest.TestCase):
         self.assertNotEqual(rows[1]['binary_sha256'], rows[-1]['binary_sha256'])
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
-    def test_method_type_edit_with_a_generic_record_across_suspension(self):
+    def test_distinct_impl_owners_and_method_type_edit_across_suspension(self):
         P.record_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False, frames=True)
         rows = list(map(json.loads, (self.root / 'frames.jsonl').read_text().splitlines()))
         self.assertEqual([row['stage'] for row in rows], ['prime', 'prime', 'invalid', 'invalid', 'repair', 'repair'])

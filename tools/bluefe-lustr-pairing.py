@@ -460,6 +460,13 @@ fn main() {
 FRAME_PROVIDER = """#![no_std]
 pub struct Message<T> { pub body: T }
 pub struct Counter { pub value: u32 }
+pub struct Offset { pub value: u32 }
+impl Counter {
+    pub fn positive(self) -> bool { self.value > 0 }
+}
+impl Offset {
+    pub fn advance(self, by: u32) -> u32 { self.value.wrapping_sub(by) }
+}
 impl Counter {
     pub fn advance(self, delta: u32) -> u32 { self.value.wrapping_add(delta) }
 }
@@ -482,7 +489,9 @@ async fn read() -> u32 {
     let message: replies::Message<replies::Counter> =
         replies::Message { body: replies::Counter { value: first } };
     let delta: u32 = delay(2).await;
-    message.body.advance(delta)
+    let step = replies::Offset { value: 4 }.advance(delta);
+    let positive = replies::Counter { value: step }.positive();
+    if positive { message.body.advance(step) } else { 0 }
 }
 fn main() {
     let mut future = Box::pin(read());
