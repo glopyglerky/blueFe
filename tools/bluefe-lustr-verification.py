@@ -416,6 +416,26 @@ def workspace_sources(target_dir, workspace, messages):
     return snapshots
 
 
+def align_workspace_artifacts(messages, proofs):
+    artifacts = {}
+    for message in messages:
+        if message.get('reason') != 'compiler-artifact':
+            continue
+        name = message['target']['name'].replace('-', '_')
+        if name in artifacts:
+            raise ValueError('unexpected compilation target')
+        artifacts[name] = message
+    ordered = []
+    for proof in proofs:
+        artifact = artifacts.pop(proof.get('crate'), None)
+        if artifact is None:
+            raise ValueError('each workspace artifact must have a fresh proof')
+        ordered.append(artifact)
+    if artifacts:
+        raise ValueError('each workspace artifact must have a fresh proof')
+    return ordered
+
+
 def verify_workspace(toolchain, manifest, output):
     """Verify a trusted workspace in a new target directory without running it."""
     manifest = manifest.resolve(strict=True)
@@ -433,6 +453,8 @@ def verify_workspace(toolchain, manifest, output):
             raise ValueError('frozen workspace discovery failed: ' + discovery.stderr.strip())
         metadata = json.loads(discovery.stdout)
         required = workspace_inventory(metadata)
+        names = {name.replace('-', '_') for _, name, _ in required}
+        jobs = 2 if len(names) == len(required) and len(names) > 1 else 1
         members = set(metadata['workspace_members'])
         workspace = Path(metadata['workspace_root'])
         inputs = {workspace / 'Cargo.lock', manifest}
@@ -444,7 +466,7 @@ def verify_workspace(toolchain, manifest, output):
         for operation in ('check', 'build'):
             log.write_text('')
             result, messages, record = PAIR.cargo_request(
-                cargo, [operation, '--workspace', *args], manifest.parent, env, jobs=1)
+                cargo, [operation, '--workspace', *args], manifest.parent, env, jobs=jobs)
             (output / f'{operation}.stdout').write_text(result.stdout)
             (output / f'{operation}.stderr').write_text(result.stderr)
             if result.returncode:
@@ -452,7 +474,13 @@ def verify_workspace(toolchain, manifest, output):
                           and m['message']['level'] == 'error']
                 raise ValueError(f'workspace {operation} rejected: ' + (errors[0] if errors else result.stderr.strip()))
             proofs = [json.loads(line) for line in log.read_text().splitlines()]
-            if not PAIR.native_work(record, [p['crate'] for p in proofs], operation, False):
+            work = record
+            crates = [p['crate'] for p in proofs]
+            if jobs > 1:
+                messages = align_workspace_artifacts(messages, proofs)
+                work = dict(record, work=sorted(record['work'], key=lambda event: event['crate']))
+                crates.sort()
+            if not PAIR.native_work(work, crates, operation, False):
                 raise ValueError('workspace dispatch did not agree with the proof inventory')
             roots = verify_workspace_graph(operation, messages, proofs, required)
             observed = workspace_sources(Path(env['CARGO_TARGET_DIR']), workspace, messages)

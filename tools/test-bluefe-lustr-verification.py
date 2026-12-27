@@ -179,6 +179,16 @@ class VerificationTests(unittest.TestCase):
         proofs[1]['dependencies'].append(dict(metadata_input_sha256=V.PAIR.digest(metadata), archive_sha256=None))
         expected = {('client', 'client', ('bin',)): {'policy'}, ('policy', 'policy', ('lib',)): set()}
         V.verify_workspace_graph('check', messages, proofs, expected)
+        aligned = V.align_workspace_artifacts(messages[::-1], proofs)
+        self.assertEqual(aligned, messages)
+        V.verify_workspace_graph('check', aligned, proofs, expected)
+        reordered = V.align_workspace_artifacts(messages, proofs[::-1])
+        with self.assertRaisesRegex(ValueError, 'predecessor'):
+            V.verify_workspace_graph('check', reordered, proofs[::-1], expected)
+        for rows, receipts in [(messages, proofs[:-1]), (messages[:-1], proofs),
+                               (messages, proofs[:1] * 2), (messages[:1] * 2, proofs)]:
+            with self.assertRaises(ValueError):
+                V.align_workspace_artifacts(rows, receipts)
         for rows, receipts in [(messages[::-1], proofs[::-1]), (messages, proofs[:-1]),
                                ([dict(messages[0], fresh=True), messages[1]], proofs)]:
             with self.assertRaises(ValueError):
@@ -225,6 +235,37 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 depfile.write_text(invalid)
                 V.workspace_sources(target, self.root, messages)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_parallel_workspace_binds_each_library_to_its_own_inputs(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        manifest = self.root / 'Cargo.toml'
+        manifest.write_text('[workspace]\nresolver="3"\nmembers=["alpha", "beta", "gamma"]\n')
+        roots = {}
+        for i, name in enumerate(('alpha', 'beta', 'gamma')):
+            lib = self.root / name / 'src/lib.rs'
+            lib.parent.mkdir(parents=True)
+            (self.root / name / 'Cargo.toml').write_text(
+                f'[package]\nname="{name}"\nversion="0.1.0"\nedition="2024"\n')
+            lib.write_text(f'#![no_std]\npub fn value() -> u32 {{ {i} }}\n')
+            roots[name] = V.PAIR.digest(lib)
+        env = V.PAIR.cargo_environment(tc, self.root)
+        result = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / 'parallel'
+        out.mkdir()
+        V.verify_workspace(tc, manifest, out)
+        phases = json.loads((out / 'verified-workspace.json').read_text())['phases']
+        for op in ('check', 'build'):
+            rows = phases[op]['proofs']
+            self.assertEqual({r['crate']: r['root_source_sha256'] for r in rows}, roots)
+            self.assertEqual(len({r['inputs_sha256'] for r in rows}), 3)
+        lib.write_text('#![no_std]\npub fn value(x:u32) -> u32 { 12 / x }\n')
+        bad = self.root / 'rejected'
+        bad.mkdir()
+        with self.assertRaisesRegex(ValueError, 'verification'):
+            V.verify_workspace(tc, manifest, bad)
+        self.assertFalse((bad / 'verified-workspace.json').exists())
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
     def test_same_root_does_not_cover_different_module_contents(self):
