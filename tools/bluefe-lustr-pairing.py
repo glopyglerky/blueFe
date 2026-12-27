@@ -435,6 +435,88 @@ def native_library(toolchain, sdk, output):
     return True
 
 
+RECORD = """#![no_std]
+pub struct Reply { pub code: u32, pub valid: bool }
+"""
+RECORD_CLIENT = """use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+async fn decode(input: replies::Reply) -> u32 {
+    if input.valid { std::future::ready(input.code).await } else { 0 }
+}
+fn main() {
+    let reply = replies::Reply { code: 42u32, valid: true };
+    let mut task = pin!(decode(reply));
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = task.as_mut().poll(&mut context) else { unreachable!() };
+    println!("{value}");
+}
+"""
+
+
+def record_run(toolchain, output, *, native):
+    """Change the provider's field type under an unchanged async consumer."""
+    lane = 'native' if native else 'sdk'
+    with tempfile.TemporaryDirectory(prefix='bluefe-records-') as tmp:
+        work = Path(tmp)
+        (work / 'src').mkdir()
+        (work / 'Cargo.toml').write_text('[package]\nname="replies"\nversion="0.0.0"\nedition="2024"\n'
+                                          '[workspace]\n[[bin]]\nname="decode"\npath="src/main.rs"\n')
+        provider = work / 'src/lib.rs'
+        client = work / 'src/main.rs'
+        provider.write_text(RECORD)
+        client.write_text(RECORD_CLIENT)
+        env = cargo_environment(toolchain, work, native=native)
+        cargo = toolchain / 'bin/cargo'
+        lock = run([cargo, 'generate-lockfile', '--offline'], work, env)
+        if lock.returncode:
+            raise ValueError('cannot lock record workspace: ' + lock.stderr.strip())
+        binary = work / 'target/debug/decode'
+        previous = None
+        for stage, definition in [('prime', RECORD), ('invalid', RECORD.replace('code: u32', 'code: bool')),
+                                  ('repair', RECORD.replace('pub code: u32, pub valid: bool', 'pub valid: bool, pub code: u32'))]:
+            provider.write_text(definition)
+            bad = stage == 'invalid'
+            for operation in ('check', 'build'):
+                request, events, record = cargo_request(cargo, [operation, '--bin', 'decode'], work, env)
+                record.update(lane=lane, stage=stage, operation=operation, provider_sha256=digest(provider),
+                              consumer_sha256=digest(client), binary_sha256=digest(binary) if binary.is_file() else None)
+                try:
+                    if client.read_text() != RECORD_CLIENT or provider.read_text() != definition:
+                        raise ValueError('changed record source')
+                    expected = ['replies'] if bad else ['replies', 'decode']
+                    if request.returncode != (101 if bad else 0) or record['built'] != expected:
+                        raise ValueError('unexpected record artifacts')
+                    if native and not native_work(record, expected, operation, bad):
+                        raise ValueError('record request missing independent work')
+                    if not native and (record['entries'] or record['work']):
+                        raise ValueError('SDK entered Lustr')
+                    if bad:
+                        errors = [e for e in events if e['reason'] == 'compiler-message' and e['message']['level'] == 'error']
+                        if (not errors or any(e['target']['name'] != 'decode' for e in errors)
+                                or ('L0110' if native else 'E0308') not in record['error_codes']):
+                            raise ValueError('record edit did not reject the consumer type')
+                        if not previous or record['binary_sha256'] != previous:
+                            raise ValueError('invalid record edit replaced executable')
+                    elif operation == 'build':
+                        execution = run([binary], work, env)
+                        record['stdout'] = execution.stdout
+                        if execution.returncode or execution.stdout != '42\n':
+                            raise ValueError('invalid async record result')
+                        previous = record['binary_sha256']
+                except (OSError, ValueError) as error:
+                    (output / 'records.stderr').write_text(request.stderr)
+                    (output / 'records.stdout').write_text(request.stdout)
+                    raise ValueError(f'{lane}/{operation}/{stage}: {error}') from error
+                finally:
+                    with (output / 'records.jsonl').open('a') as stream:
+                        print(json.dumps(record, sort_keys=True), file=stream)
+
+
+def record_pair(toolchain, sdk, output):
+    record_run(sdk, output, native=False)
+    record_run(toolchain, output, native=True)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--lustr-source', type=Path, required=True)
@@ -452,7 +534,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     result = dict(schema='bluefe-lustr-pairing-v1', compatibility=False,
                   native_only=args.native_only, independent_native=False, independent_library=False,
-                  async_status='not_run', strict_mixed_build=False,
+                  async_status='not_run', strict_mixed_build=False, independent_records=False,
                   independent_projection=False, independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
     status = 1
     failures = (ValueError, OSError, KeyError, subprocess.TimeoutExpired)
@@ -483,6 +565,9 @@ def main():
         passed = result['compatibility']
         if args.native_only:
             passed = result['independent_native'] and (result['independent_mixed'] or result['async_status'] == 'unsupported')
+        if args.native_only and args.require_independent and result['independent_mixed']:
+            result['independent_records'] = record_pair(toolchain, sdk, args.output)
+            passed = passed and result['independent_records']
         status = int(not passed or (args.require_independent and not result['independent_mixed']))
     except failures as error:
         result['error'] = str(error)

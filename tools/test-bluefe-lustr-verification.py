@@ -339,7 +339,8 @@ class VerificationTests(unittest.TestCase):
         for operation in ('check', 'build'):
             stages = {r['stage']: r for r in records if r['operation'] == operation}
             self.assertEqual(stages['noop']['built'], [])
-            for stage in ('print', 'division', 'print-repair', 'division-repair', 'argument-repair', 'provider-repair'):
+            for stage in ('print', 'division', 'print-repair', 'division-repair', 'countdown',
+                          'countdown-stalled', 'countdown-repair', 'argument-repair', 'provider-repair'):
                 self.assertEqual(stages[stage]['status'], 0)
             for stage in ('argument-type', 'provider-type'):
                 self.assertEqual(stages[stage]['error_codes'], ['E0308'])

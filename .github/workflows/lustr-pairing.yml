@@ -158,7 +158,8 @@ jobs:
             ${{ runner.temp }}/lustr-pairing/*.jsonl
             ${{ runner.temp }}/lustr-pairing/failure.*
             ${{ runner.temp }}/lustr-pairing/async.*
-            ${{ runner.temp }}/lustr-pairing/library.stderr
+            ${{ runner.temp }}/lustr-pairing/library.*
+            ${{ runner.temp }}/lustr-pairing/records.*
             ${{ runner.temp }}/lustr-verification/verification.jsonl
             ${{ runner.temp }}/lustr-verification/failure.*
             ${{ runner.temp }}/solver-isolation/*.json

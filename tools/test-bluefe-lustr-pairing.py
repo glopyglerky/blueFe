@@ -252,6 +252,22 @@ class PairingTests(unittest.TestCase):
             P.library_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
+    def test_record_compatibility_under_an_unchanged_async_consumer(self):
+        P.record_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
+        rows = list(map(json.loads, (self.root / 'records.jsonl').read_text().splitlines()))
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(len({row['consumer_sha256'] for row in rows}), 1)
+        self.assertEqual(len({row['provider_sha256'] for row in rows}), 3)
+        for check, build in zip(rows[::2], rows[1::2]):
+            self.assertEqual((check['operation'], build['operation']), ('check', 'build'))
+            if build['stage'] == 'invalid':
+                for row in (check, build):
+                    self.assertIn('E0308', row['error_codes'])
+                    self.assertEqual(row['binary_sha256'], rows[1]['binary_sha256'])
+            else:
+                self.assertEqual(build['stdout'], '42\n')
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
     def test_sdk_runs_library_and_rejects_invalid_edit(self):
         values = P.library_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
         self.assertEqual(values, ['2147483648\n2147483652\n4294967286\n1\n', '4\n36\n4294967286\n1\n'])

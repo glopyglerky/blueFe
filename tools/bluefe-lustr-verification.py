@@ -38,6 +38,14 @@ fn main() {
 }
 """
 GUARDED = DIVISION.replace('84 / x', 'if x == 0 { 0 } else { 84 / x }')
+COUNTDOWN = """fn drain(mut n: u32) -> u32 {
+    while n != 0 { n -= 1; }
+    n
+}
+fn main() { let _ok = policy::accept(drain(0)); }
+"""
+# The concrete input terminates immediately in both versions. The contract
+# must still reject the version that can stall for other inputs.
 CASES = (
     Case('prime', POLICY, MAIN),
     Case('noop', POLICY, MAIN),
@@ -47,6 +55,9 @@ CASES = (
     Case('division-repair', POLICY, GUARDED),
     Case('guard-inverted', POLICY, GUARDED.replace('x == 0', 'x != 0'), 'verification'),
     Case('guard-repair', POLICY, MAIN.replace('42', '43')),
+    Case('countdown', POLICY, COUNTDOWN),
+    Case('countdown-stalled', POLICY, COUNTDOWN.replace('n -= 1', 'n = n.wrapping_sub(0)'), 'verification'),
+    Case('countdown-repair', POLICY, COUNTDOWN.replace('drain(0)', 'drain(255)')),
     Case('argument-type', POLICY, MAIN.replace('42', 'true'), 'type'),
     Case('argument-repair', POLICY, MAIN),
     Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),

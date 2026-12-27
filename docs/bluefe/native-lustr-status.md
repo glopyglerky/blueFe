@@ -60,8 +60,18 @@ executables must agree before and after the repair. The records in
 `library.jsonl` include dispatch, compiler work, binary digests and output.
 Each elapsed time is a single observation and cannot establish a speedup.
 
-The async probe still runs. Only the native `L0405` refusal on its initial
-check can yield a successful native-only exit with `async_status` set to
+**Strict native pairing.** Pass both `--native-only` and `--require-independent`
+to require the async workload, a second fresh build with the driver denied,
+and a public record consumed across a crate boundary by an async function.
+The record test keeps the client unchanged while changing one public field
+from `u32` to `bool`. Both check and build must reject the consumer, preserve
+the prior executable and accept the repaired provider with reordered fields.
+The SDK and native runs both have to print 42. See `records.jsonl` and
+`independent_records` in the report. This is a type and execution check.
+The scalar purity checker does not certify async frames or record layouts.
+
+For historical packages, only the native `L0405` refusal on the initial
+async check can yield a successful non-strict native-only exit with `async_status` set to
 `unsupported`. The report retains `async_error`, `async.stdout` and
 `async.stderr`. Compatibility, mixed independence, full coverage and
 performance qualification stay false. Adding `--require-independent` still

@@ -51,7 +51,10 @@ detection. The digest records evidence and cannot authorize an import.
 The proof checks a restricted property of Lustr's typed intermediate code.
 For example, unsigned division under an effective zero guard can pass.
 A type mismatch, inverted guard, unchecked division, output operation,
-cycle or unknown effect blocks certification. This does not establish the
+unproved cycle or unknown effect blocks certification. A straight-line
+unsigned countdown can pass when a nonzero guard dominates the one
+decrement on every iteration and the compiler proves the remaining graph
+terminates. This does not establish the
 program's business rules, safety of a deployed service, correctness of
 lowering or correctness of the machine code. Cargo configuration and the
 local filesystem must be trusted. The compiler and checkers are described
@@ -61,7 +64,11 @@ in [Lustr's verification record](https://github.com/glopyglerky/lustr/blob/next/
 
 With no manifest argument, pass `--sdk "$SDK"` to run an independent SDK
 comparison on the small two-crate controls. The native lane must reject
-effects even when the SDK correctly accepts them as ordinary Rust. Both
+effects even when the SDK correctly accepts them as ordinary Rust. The
+countdown control calls its function with zero. Replacing its decrement
+by subtraction of zero cannot affect that execution, but creates a stalled
+loop for every positive input. Only the verification lane must reject the
+edit. The repair also executes the loop from 255. Both
 lanes reject invalid types, preserve the previous binary on failures and
 execute repaired programs. A Cargo no-op must dispatch no compiler and
 emit no new proof. Both lanes write records to `verification.jsonl`.
