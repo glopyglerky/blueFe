@@ -265,7 +265,8 @@ class PairingTests(unittest.TestCase):
                     self.assertIn('E0308', row['error_codes'])
                     self.assertEqual(row['binary_sha256'], rows[1]['binary_sha256'])
             else:
-                self.assertEqual(build['stdout'], '42\n')
+                self.assertEqual(build['stdout'], '42\n' if build['stage'] == 'prime' else '43\n')
+        self.assertNotEqual(rows[1]['binary_sha256'], rows[-1]['binary_sha256'])
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
     def test_sdk_runs_library_and_rejects_invalid_edit(self):

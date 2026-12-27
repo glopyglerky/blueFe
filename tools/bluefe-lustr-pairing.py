@@ -437,13 +437,14 @@ def native_library(toolchain, sdk, output):
 
 RECORD = """#![no_std]
 pub struct Reply { pub code: u32, pub valid: bool }
+pub fn revision() -> u32 { 42 }
 """
 RECORD_CLIENT = """use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
 async fn decode(input: replies::Reply) -> u32 {
     if input.valid { std::future::ready(input.code).await } else { 0 }
 }
 fn main() {
-    let reply = replies::Reply { code: 42u32, valid: true };
+    let reply = replies::Reply { code: replies::revision(), valid: true };
     let mut task = pin!(decode(reply));
     let mut context = Context::from_waker(Waker::noop());
     let Poll::Ready(value) = task.as_mut().poll(&mut context) else { unreachable!() };
@@ -472,7 +473,8 @@ def record_run(toolchain, output, *, native):
         binary = work / 'target/debug/decode'
         previous = None
         for stage, definition in [('prime', RECORD), ('invalid', RECORD.replace('code: u32', 'code: bool')),
-                                  ('repair', RECORD.replace('pub code: u32, pub valid: bool', 'pub valid: bool, pub code: u32'))]:
+                                  ('repair', RECORD.replace('pub code: u32, pub valid: bool',
+                                                            'pub valid: bool, pub code: u32').replace('{ 42 }', '{ 43 }'))]:
             provider.write_text(definition)
             bad = stage == 'invalid'
             for operation in ('check', 'build'):
@@ -499,8 +501,9 @@ def record_run(toolchain, output, *, native):
                     elif operation == 'build':
                         execution = run([binary], work, env)
                         record['stdout'] = execution.stdout
-                        if execution.returncode or execution.stdout != '42\n':
-                            raise ValueError('invalid async record result')
+                        expected_output = '42\n' if stage == 'prime' else '43\n'
+                        if execution.returncode or execution.stdout != expected_output or record['binary_sha256'] == previous:
+                            raise ValueError('invalid or stale async record result')
                         previous = record['binary_sha256']
                 except (OSError, ValueError) as error:
                     (output / 'records.stderr').write_text(request.stderr)

@@ -66,7 +66,8 @@ and a public record consumed across a crate boundary by an async function.
 The record test keeps the client unchanged while changing one public field
 from `u32` to `bool`. Both check and build must reject the consumer, preserve
 the prior executable and accept the repaired provider with reordered fields.
-The SDK and native runs both have to print 42. See `records.jsonl` and
+The provider also changes a returned value on repair. The SDK and native
+runs must both print 42 before the error and 43 after repair. See `records.jsonl` and
 `independent_records` in the report. This is a type and execution check.
 The scalar purity checker does not certify async frames or record layouts.
 
