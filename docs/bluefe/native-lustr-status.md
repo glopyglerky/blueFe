@@ -38,6 +38,40 @@ or a performance claim. The async fixture has no Cargo dependencies and covers o
 host profile. Broader application, macro, library, debug and target qualification
 remains necessary.
 
+### Pair a driver-free installation
+
+Use the clean Lustr checkout that produced the package, its pinned SDK and a
+new output directory. The receipt must explicitly set `rust_driver` to
+`false`. Every candidate Cargo request forbids Rust driver entry.
+
+```sh
+python3 tools/bluefe-lustr-pairing.py --native-only \
+  --lustr-source "$LUSTR" --lustr-revision "$(git -C "$LUSTR" rev-parse HEAD)" \
+  --toolchain "$PACKAGE/toolchain" --sdk "$SDK" --output "$NEW_OUTPUT"
+```
+
+In `pairing.json`, `independent_native` requires both the projection above
+and the library checks. The latter run a Rust unit test for nested generic
+`Debug` derives with `PhantomData<T>`, then build a binary that calls the
+library across a crate boundary. A type error must leave the last executable
+intact. The repair changes the rotation after a wrapping shift, so the output
+must change. A separate SDK workspace runs the same test and edits. Both
+executables must agree before and after the repair. The records in
+`library.jsonl` include dispatch, compiler work, binary digests and output.
+Each elapsed time is a single observation and cannot establish a speedup.
+
+The async probe still runs. Only the native `L0405` refusal on its initial
+check can yield a successful native-only exit with `async_status` set to
+`unsupported`. The report retains `async_error`, `async.stdout` and
+`async.stderr`. Compatibility, mixed independence, full coverage and
+performance qualification stay false. Adding `--require-independent` still
+requires the full mixed workload to pass. The default workflow is unchanged.
+
+Run `BLUEFE_TEST_SDK="$SDK" python3 tools/test-bluefe-lustr-pairing.py` to
+include the SDK fixture and the check for executable replacement after an error.
+
+### Solver isolation
+
 The [recorded isolation result](measurements/2026-12-26-solver-isolation/isolation.json)
 and [resolved graph](measurements/2026-12-26-solver-isolation/graph.json)
 identify the checked donor, SDK and dependency lock. The independent solver step archives the exact compiler source selected by

@@ -1,6 +1,10 @@
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -131,17 +135,145 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_native_only_requires_a_driver_free_receipt(self):
+        output = self.root / 'report'
+        args = ['pairing', '--native-only', '--lustr-source', str(self.source),
+                '--lustr-revision', self.rev, '--sdk', str(self.sdk),
+                '--toolchain', str(self.tc), '--output', str(output)]
+        with (patch.object(sys, 'argv', args), patch.object(P, 'read_receipt', return_value=self.check()),
+              patch.object(P, 'projection') as projection, redirect_stdout(io.StringIO())):
+            self.assertEqual(P.main(), 1)
+            projection.assert_not_called()
+        report = json.loads((output / 'pairing.json').read_text())
+        self.assertIn('driver', report['error'])
+        self.assertFalse(report['independent_native'])
+
+    def rejected_async(self, *flags, code='L0405', engine='lust-failed', event=None, library_error=None):
+        self.receipt['rust_driver'] = False
+        del self.receipt['sha256'][P.HOST_COMPILER]
+        (self.tc / P.HOST_COMPILER).unlink()
+        self.save()
+        output = self.root / 'report'
+        args = ['pairing', *flags, '--lustr-source', str(self.source), '--lustr-revision', self.rev,
+                '--sdk', str(self.sdk), '--toolchain', str(self.tc), '--output', str(output)]
+
+        def command(argv, cwd=None, env=None):
+            self.assertEqual(argv[0], self.tc / 'bin/cargo')
+            self.assertEqual(Path(env['RUSTC']), self.tc / 'bin/rustc')
+            self.assertEqual(env.get('LUSTR_DENY_RUST_DRIVER'), '1' if '--native-only' in flags else None)
+            self.assertEqual((cwd / 'src/main.rs').read_text(), P.source(10))
+            if 'generate-lockfile' in argv:
+                return SimpleNamespace(returncode=0)
+            self.assertEqual(argv[1], 'check')
+            Path(env['LUSTR_TRACE_PATH']).write_text(json.dumps(dict(engine=engine, entry='daemon')))
+            if event:
+                Path(env['LUSTR_WORK_PATH']).write_text(json.dumps(dict(schema='lustr-work-v1', event=event)))
+            error = dict(reason='compiler-message', message=dict(level='error', code=dict(code=code)))
+            return SimpleNamespace(returncode=101, stdout=json.dumps(error), stderr='')
+
+        with (patch.object(sys, 'argv', args), patch.object(P, 'read_receipt', return_value=self.check()),
+              patch.object(P, 'git', return_value=self.rev), patch.object(P, 'run', command),
+              patch.object(P, 'projection', return_value=True) as projection,
+              patch.object(P, 'native_library', return_value=True, side_effect=library_error) as library,
+              redirect_stdout(io.StringIO())):
+            status = P.main()
+        projection.assert_called_once_with(self.tc, self.sdk, output)
+        self.assertEqual(library.call_count, int('--native-only' in flags))
+        record = json.loads((output / 'operations.jsonl').read_text())
+        self.assertEqual(record['status'], 101)
+        self.assertEqual(record['error_codes'], [code])
+        report = json.loads((output / 'pairing.json').read_text())
+        for field in ('compatibility', 'independent_mixed', 'strict_mixed_build', 'full_rust_coverage',
+                      'performance_qualified'):
+            self.assertFalse(report[field])
+        return status, report
+
+    def test_native_only_retains_async_rejection(self):
+        status, report = self.rejected_async('--native-only')
+        self.assertEqual(status, 0)
+        self.assertTrue(report['independent_native'])
+        self.assertEqual(report['async_status'], 'unsupported')
+        self.assertIn('L0405', report['async_error'])
+        self.assertIn('L0405', (self.root / 'report/async.stdout').read_text())
+
+    def test_default_still_fails_on_unsupported_async(self):
+        status, report = self.rejected_async()
+        self.assertEqual(status, 1)
+        self.assertEqual(report['async_status'], 'failed')
+
+    def test_require_independent_still_requires_async(self):
+        self.assertEqual(self.rejected_async('--native-only', '--require-independent')[0], 1)
+
+    def test_native_only_reports_async_even_if_library_fails(self):
+        status, report = self.rejected_async('--native-only', library_error=ValueError('library'))
+        self.assertEqual(status, 1)
+        self.assertFalse(report['independent_native'])
+        self.assertEqual(report['library_error'], 'library')
+        self.assertEqual(report['async_status'], 'unsupported')
+
+    def test_native_only_rejects_other_async_failures(self):
+        self.assertEqual(self.rejected_async('--native-only', code='L0110')[0], 1)
+
+    def test_native_only_rejects_async_driver_work(self):
+        self.assertEqual(self.rejected_async('--native-only', event='rust-driver')[0], 1)
+
+    def test_native_only_rejects_conflicting_async_route(self):
+        self.assertEqual(self.rejected_async('--native-only', engine='lustr')[0], 1)
+
+    def test_library_needs_matching_native_dispatch_and_work(self):
+        crates = ['branch', 'reader']
+        record = dict(entries=[dict(engine='lust', entry='daemon') for _ in crates],
+                      work=[dict(schema='lustr-work-v1', event='native', role='build', crate=c) for c in crates])
+        self.assertTrue(P.native_work(record, crates, 'build', False))
+        for field, value in (('role', 'check'), ('crate', 'branch'), ('event', 'rust-driver'),
+                             ('event', 'driver-denied'), ('schema', 'other')):
+            changed = [record['work'][0], {**record['work'][1], field: value}]
+            self.assertFalse(P.native_work(dict(record, work=changed), crates, 'build', False))
+        self.assertFalse(P.native_work(dict(record, entries=[]), crates, 'build', False))
+        self.assertFalse(P.native_work(dict(record, work=[]), crates, 'build', False))
+        self.assertFalse(P.native_work(dict(entries=[], work=[]), [], 'build', True))
+
+    def test_library_repair_must_agree_with_sdk(self):
+        with patch.object(P, 'library_run', side_effect=[['before', 'after'], ['before', 'wrong']]):
+            with self.assertRaisesRegex(ValueError, 'independent SDK'):
+                P.native_library(self.tc, self.sdk, self.root)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
+    def test_invalid_edit_cannot_replace_last_executable(self):
+        real_run = P.run
+
+        def corrupt_output(argv, cwd=None, env=None):
+            result = real_run(argv, cwd, env)
+            if result.returncode == 101:
+                (cwd / 'target/debug/reader').write_bytes(b'changed')
+            return result
+
+        with patch.object(P, 'run', corrupt_output), self.assertRaisesRegex(ValueError, 'overwrote'):
+            P.library_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
+    def test_sdk_runs_library_and_rejects_invalid_edit(self):
+        values = P.library_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
+        self.assertEqual(values, ['2147483648\n2147483652\n4294967286\n1\n', '4\n36\n4294967286\n1\n'])
+        test, prime, invalid, repair = map(json.loads, (self.root / 'library.jsonl').read_text().splitlines())
+        self.assertIn('Packet { tag: Tag { marker: PhantomData<u32> } }', test['stdout'])
+        self.assertEqual(invalid['error_codes'], ['E0308'])
+        self.assertEqual(prime['binary_sha256'], invalid['binary_sha256'])
+        self.assertNotEqual(prime['binary_sha256'], repair['binary_sha256'])
+
     def test_projection_rejects_an_unreported_compiler_or_driver(self):
         def command(argv, cwd, env):
             self.assertEqual(env['LUSTR_DENY_RUST_DRIVER'], '1')
             if 'generate-lockfile' in argv:
                 self.assertTrue((cwd / 'schema/src/lib.rs').is_file())
                 return SimpleNamespace(returncode=0)
-            Path(env['LUSTR_TRACE_PATH']).write_text('{"engine":"lust"}\n' * 2)
+            Path(env['LUSTR_TRACE_PATH']).write_text('{"engine":"lust","entry":"daemon"}\n' * 2)
             Path(env['LUSTR_WORK_PATH']).write_text(
-                '{"schema":"lustr-work-v1","event":"rust-driver","crate":"schema"}\n'
-                '{"schema":"lustr-work-v1","event":"native","crate":"reader"}\n')
-            return SimpleNamespace(returncode=0, stdout='', stderr='')
+                '{"schema":"lustr-work-v1","event":"rust-driver","crate":"schema","role":"check"}\n'
+                '{"schema":"lustr-work-v1","event":"native","crate":"reader","role":"check"}\n')
+            artifacts = [dict(reason='compiler-artifact', target=dict(name=c), fresh=False, filenames=[])
+                         for c in ('schema', 'reader')]
+            return SimpleNamespace(returncode=0, stdout='\n'.join(map(json.dumps, artifacts)), stderr='')
         with patch.object(P, 'run', command), self.assertRaisesRegex(ValueError, 'independent projection work'):
             P.projection(self.tc, self.sdk, self.root)
 
@@ -178,6 +310,7 @@ class PairingTests(unittest.TestCase):
     def test_full_driver_is_compatible_and_independence_fails(self):
         result = self.exercise('rust-driver')
         self.assertTrue(result['compatibility'])
+        self.assertEqual(result['async_status'], 'compatibility_only')
         self.assertFalse(result['independent_mixed'])
         self.assertFalse(result['strict_mixed_build'])
         self.assertFalse(result['full_rust_coverage'])

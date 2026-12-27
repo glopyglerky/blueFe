@@ -113,26 +113,63 @@ fn main() {
 '''.replace('VALUE', str(value))
 
 
-def exercise(toolchain, output):
+def cargo_environment(toolchain, root, *, native=True):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('CARGO_', 'RUST', 'LUST_', 'LUSTR_', 'LD_LIBRARY_PATH'))}
+    env.update(PATH=str(toolchain / 'bin') + os.pathsep + env['PATH'],
+               RUSTC=str(toolchain / 'bin/rustc'), CARGO_HOME=str(root / 'cargo'),
+               CARGO_TARGET_DIR=str(root / 'target'), CARGO_INCREMENTAL='1')
+    if native:
+        env.update(LUST_DAEMON_SOCKET=str(root / 'worker.sock'), LUST_DAEMON_IDLE='10',
+                   LUST_CACHE_DIR=str(root / 'cache'), LUSTR_DENY_RUST_DRIVER='1',
+                   LUSTR_WORK_PATH=str(root / 'work.jsonl'), LUSTR_TRACE_PATH=str(root / 'entry.jsonl'))
+    else:
+        env['LD_LIBRARY_PATH'] = str(toolchain / 'lib')
+    return env
+
+
+def cargo_request(cargo, args, work, env):
+    trace = Path(env.get('LUSTR_TRACE_PATH', work / 'entry.jsonl'))
+    work_trace = Path(env.get('LUSTR_WORK_PATH', work / 'work.jsonl'))
+    trace.write_text('')
+    work_trace.write_text('')
+    start = time.monotonic_ns()
+    request = run([cargo, *args, '--frozen', '--message-format=json', '-j2',
+                   *(['--', '--nocapture'] if args[0] == 'test' else [])], cwd=work, env=env)
+    elapsed = time.monotonic_ns() - start
+    messages = [json.loads(line) for line in request.stdout.splitlines() if line.startswith('{')]
+    errors = [m['message'] for m in messages if m.get('reason') == 'compiler-message'
+              and m['message'].get('level') == 'error']
+    record = dict(status=request.returncode, elapsed_ns=elapsed,
+                  built=[m['target']['name'] for m in messages if m.get('reason') == 'compiler-artifact' and not m['fresh']],
+                  error_codes=[(e.get('code') or {}).get('code') for e in errors],
+                  entries=[json.loads(line) for line in trace.read_text().splitlines()],
+                  work=[json.loads(line) for line in work_trace.read_text().splitlines()])
+    return request, messages, record
+
+
+def native_work(record, crates, role, invalid):
+    engines = ['lust'] * len(crates) + (['lust-failed'] if invalid else [])
+    return ([e.get('engine') for e in record['entries']] == engines
+            and all(e.get('entry') in ('daemon', 'native-library', 'upstream-process') for e in record['entries'])
+            and [f.get('crate') for f in record['work']] == crates
+            and all(f.get('schema') == 'lustr-work-v1' and f.get('event') == 'native'
+                    and f.get('role') == role for f in record['work']))
+
+
+def exercise(toolchain, output, *, native_only=False):
     with tempfile.TemporaryDirectory(prefix='bluefe-pairing-') as sockets:
-        return _exercise(toolchain, output, Path(sockets))
+        return _exercise(toolchain, output, Path(sockets), native_only)
 
 
-def _exercise(toolchain, output, sockets):
+def _exercise(toolchain, output, sockets, native_only):
     work = output / 'workload'
     (work / 'src').mkdir(parents=True)
     (work / 'Cargo.toml').write_text('[package]\nname="bluefe_pairing"\nversion="0.0.0"\nedition="2024"\n[workspace]\n')
-    trace = output / 'entry.jsonl'
-    work_trace = output / 'work.jsonl'
-    environment = dict(os.environ)
-    for key in list(environment):
-        if key.startswith(('CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_BUILD_', 'CARGO_ENCODED_', 'LUST_', 'LUSTR_')) or key in ('RUSTFLAGS', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'RUSTC_BOOTSTRAP', 'LD_LIBRARY_PATH'):
-            del environment[key]
-    environment.update(PATH=str(toolchain / 'bin') + os.pathsep + environment.get('PATH', ''),
-                       RUSTC=str(toolchain / 'bin/rustc'), CARGO_INCREMENTAL='1',
-                       CARGO_TARGET_DIR=str(output / 'target'), LUST_CACHE_DIR=str(output / 'cache'),
-                       LUST_DAEMON_SOCKET=str(sockets / 'daemon.sock'), LUST_DAEMON_IDLE='10',
-                       LUSTR_TRACE_PATH=str(trace), LUSTR_WORK_PATH=str(work_trace))
+    environment = cargo_environment(toolchain, output)
+    environment['LUST_DAEMON_SOCKET'] = str(sockets / 'daemon.sock')
+    if not native_only:
+        del environment['LUSTR_DENY_RUST_DRIVER']
     # Cargo validates the manifest target even for lockfile generation.
     (work / 'src/main.rs').write_text(source(10))
     lock = run([toolchain / 'bin/cargo', 'generate-lockfile', '--offline'], cwd=work, env=environment)
@@ -146,18 +183,12 @@ def _exercise(toolchain, output, sockets):
             path = work / 'src/main.rs'
             if not path.exists() or path.read_text() != src:
                 path.write_text(src)
-            trace.write_text('')
-            work_trace.write_text('')
-            start = time.monotonic_ns()
-            result = run([toolchain / 'bin/cargo', operation, '--frozen', '--message-format=json', '-j2'], cwd=work, env=environment)
-            elapsed = time.monotonic_ns() - start
-            events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
-            artifacts = [event for event in events if event.get('reason') == 'compiler-artifact']
-            built = [event['target']['name'] for event in artifacts if not event['fresh']]
-            routes = [json.loads(line) for line in trace.read_text().splitlines()]
-            work_events = [json.loads(line) for line in work_trace.read_text().splitlines()]
-            record = dict(operation=operation, stage=stage, source_sha256=hashlib.sha256(src.encode()).hexdigest(),
-                          elapsed_ns=elapsed, status=result.returncode, built=built,
+            result, events, record = cargo_request(toolchain / 'bin/cargo', [operation], work, environment)
+            routes = record['entries']
+            work_events = record['work']
+            crates = [] if stage == 'noop' or result.returncode else ['bluefe_pairing']
+            observed = native_work(record, crates, operation, result.returncode == 101)
+            record.update(operation=operation, stage=stage, source_sha256=hashlib.sha256(src.encode()).hexdigest(),
                           entry=Counter(event['engine'] + '/' + event['entry'] for event in routes),
                           work=Counter(event.get('event', 'unknown') for event in work_events),
                           work_events=work_events)
@@ -166,17 +197,26 @@ def _exercise(toolchain, output, sockets):
                 stream.write(json.dumps(record, sort_keys=True) + '\n')
             expected = 101 if stage == 'invalid' else 0
             if result.returncode != expected:
-                (output / 'failure.stderr').write_text(result.stderr)
-                (output / 'failure.stdout').write_text(result.stdout)
+                prefix = 'async' if native_only else 'failure'
+                (output / (prefix + '.stderr')).write_text(result.stderr)
+                (output / (prefix + '.stdout')).write_text(result.stdout)
+                if (native_only and operation == 'check' and stage == 'prime' and result.returncode == 101
+                        and observed and set(record['error_codes']) == {'L0405'}
+                        and not any(e.get('reason') == 'compiler-artifact' for e in events)
+                        and not (output / 'target/debug/bluefe_pairing').exists()):
+                    return dict(async_status='unsupported', async_error='check/prime: L0405',
+                                compatibility=False, independent_mixed=False, strict_mixed_build=False)
                 raise ValueError('unexpected status for ' + operation + '/' + stage)
+            if native_only and not observed:
+                raise ValueError('independent async work did not match ' + operation + '/' + stage)
             if any(event.get('schema') != 'lustr-work-v1' for event in work_events):
                 raise ValueError('unknown compiler work schema')
             if stage == 'invalid':
-                messages = [event['message'] for event in events if event.get('reason') == 'compiler-message']
-                if not any(message.get('level') == 'error' and 'bool' in message.get('message', '') for message in messages):
+                if not any(e.get('reason') == 'compiler-message' and e['message'].get('level') == 'error'
+                           and 'bool' in e['message'].get('message', '') for e in events):
                     raise ValueError('invalid edit lacks expected type rejection')
                 continue
-            if built != ([] if stage == 'noop' else ['bluefe_pairing']):
+            if record['built'] != crates:
                 raise ValueError('unexpected rebuilt targets for ' + operation + '/' + stage)
             if stage == 'noop' and (routes or work_events):
                 raise ValueError('fresh Cargo request unexpectedly entered the compiler')
@@ -201,30 +241,26 @@ def _exercise(toolchain, output, sockets):
     target = output / 'strict-target'
     strict_env = dict(environment, LUSTR_DENY_RUST_DRIVER='1', CARGO_TARGET_DIR=str(target),
                       LUST_CACHE_DIR=str(output / 'strict-cache'), LUST_DAEMON_SOCKET=str(sockets / 'strict.sock'))
-    trace.write_text('')
-    work_trace.write_text('')
-    strict = run([toolchain / 'bin/cargo', 'build', '--frozen', '--message-format=json', '-j2'],
-                 cwd=work, env=strict_env)
-    facts = [json.loads(line) for line in work_trace.read_text().splitlines()]
-    paths = [json.loads(line) for line in trace.read_text().splitlines()]
-    (output / 'strict.json').write_text(json.dumps(dict(status=strict.returncode, work=facts, entries=paths),
-                                                   indent=2, sort_keys=True) + '\n')
+    strict, _, record = cargo_request(toolchain / 'bin/cargo', ['build'], work, strict_env)
+    facts = record['work']
+    (output / 'strict.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
     if any(f.get('schema') != 'lustr-work-v1' or f.get('event') == 'rust-driver' for f in facts):
         raise ValueError('Rust driver entered or unknown evidence while explicitly forbidden')
     binary = target / 'debug/bluefe_pairing'
     if strict.returncode == 0:
-        if not paths or any(p.get('engine') != 'lust' for p in paths) or not facts or any(
-                f.get('event') != 'native' or f.get('crate') != 'bluefe_pairing' or f.get('role') != 'build'
-                for f in facts):
+        if not native_work(record, ['bluefe_pairing'], 'build', False):
             raise ValueError('strict build lacks independent work')
         execution = run([binary])
         if execution.returncode or execution.stdout.strip() != str(7 ^ 13):
             raise ValueError('strict runtime result differs')
-    elif strict.returncode != 101 or binary.exists() or not any(f.get('event') == 'driver-denied' for f in facts):
-        (output / 'failure.stderr').write_text(strict.stderr)
-        (output / 'failure.stdout').write_text(strict.stdout)
-        raise ValueError('strict build failed without a recorded refusal')
-    return dict(compatibility=True, independent_mixed=independent and strict.returncode == 0,
+    elif (native_only or strict.returncode != 101 or binary.exists()
+          or not any(f.get('event') == 'driver-denied' for f in facts)):
+        prefix = 'async' if native_only else 'failure'
+        (output / (prefix + '.stderr')).write_text(strict.stderr)
+        (output / (prefix + '.stdout')).write_text(strict.stdout)
+        raise ValueError('unexpected strict async build failure')
+    mixed = independent and strict.returncode == 0
+    return dict(async_status='passed' if mixed else 'compatibility_only', compatibility=True, independent_mixed=mixed,
                 strict_mixed_build=strict.returncode == 0,
                 full_rust_coverage=False, performance_qualified=False)
 
@@ -250,14 +286,7 @@ impl View for Token { type Ref<'x> = &'x u32 where Self: 'x; }
 fn read(x: <Token as View>::Ref<'_>) -> u32 { *x }
 fn main() { println!("{}", read(&23)); }
 """)
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(('CARGO_', 'RUST', 'LUST_', 'LUSTR_', 'LD_LIBRARY_PATH'))}
-        env.update(PATH=str(toolchain / 'bin') + os.pathsep + env['PATH'],
-                   RUSTC=str(toolchain / 'bin/rustc'), CARGO_HOME=str(work / 'cargo'),
-                   CARGO_TARGET_DIR=str(work / 'target'), CARGO_INCREMENTAL='1',
-                   LUST_DAEMON_SOCKET=str(work / 'worker.sock'), LUST_DAEMON_IDLE='10',
-                   LUST_CACHE_DIR=str(work / 'cache'), LUSTR_DENY_RUST_DRIVER='1',
-                   LUSTR_WORK_PATH=str(work / 'work.jsonl'), LUSTR_TRACE_PATH=str(work / 'entry.jsonl'))
+        env = cargo_environment(toolchain, work)
         cargo = toolchain / 'bin/cargo'
         if run([cargo, 'generate-lockfile', '--offline'], work, env).returncode:
             raise ValueError('cannot prepare projection workspace')
@@ -267,28 +296,20 @@ fn main() { println!("{}", read(&23)); }
                 invalid = stage == 'invalid'
                 provider.write_text(source.replace('u32', 'u64') if invalid else source)
                 previous = digest(binary) if operation == 'build' and invalid else None
-                for name in ('entry', 'work'):
-                    (work / (name + '.jsonl')).write_text('')
-                request = run([cargo, operation, '--frozen', '--message-format=json', '-j2'], work, env)
-                messages = [json.loads(line) for line in request.stdout.splitlines() if line.startswith('{')]
-                facts = [json.loads(line) for line in (work / 'work.jsonl').read_text().splitlines()]
-                entries = [json.loads(line) for line in (work / 'entry.jsonl').read_text().splitlines()]
+                request, messages, record = cargo_request(cargo, [operation], work, env)
                 artifacts = [Path(filename) for m in messages if m.get('reason') == 'compiler-artifact'
                              and m['target']['name'] == 'schema' and not m['fresh'] for filename in m['filenames']]
-                record = dict(operation=operation, stage=stage, status=request.returncode, entries=entries,
-                              work=facts, provider_sha256=digest(provider), consumer_sha256=digest(consumer))
+                record.update(operation=operation, stage=stage, provider_sha256=digest(provider),
+                              consumer_sha256=digest(consumer))
                 with (output / 'projection.jsonl').open('a') as stream:
                     print(json.dumps(record, sort_keys=True), file=stream)
-                expected = ['lust', 'lust-failed' if invalid else 'lust']
-                if (request.returncode != (101 if invalid else 0) or
-                        [e.get('engine') for e in entries] != expected or
-                        any(f.get('schema') != 'lustr-work-v1' or f.get('event') != 'native' for f in facts) or
-                        [f.get('crate') for f in facts] != (['schema'] if invalid else ['schema', 'reader'])):
+                expected = ['schema'] if invalid else ['schema', 'reader']
+                if (request.returncode != (101 if invalid else 0) or record['built'] != expected
+                        or not native_work(record, expected, operation, invalid)):
                     (output / 'failure.stderr').write_text(request.stderr)
                     (output / 'failure.stdout').write_text(request.stdout)
                     raise ValueError('independent projection work did not match ' + operation + '/' + stage)
-                if invalid and not any(m.get('reason') == 'compiler-message' and
-                                       (m['message'].get('code') or {}).get('code') == 'L0110' for m in messages):
+                if invalid and 'L0110' not in record['error_codes']:
                     raise ValueError('expected an associated type mismatch')
                 if previous and previous != digest(binary):
                     raise ValueError('invalid projection overwrote the executable')
@@ -299,7 +320,7 @@ fn main() { println!("{}", read(&23)); }
                 for extension in (['.rmeta'] if operation == 'check' else ['.rmeta', '.rlib']):
                     artifact, = [p for p in artifacts if p.suffix == extension]
                     oracle.extend(['--extern', 'api=' + str(artifact)])
-                reference = run(oracle, work, {k: v for k, v in os.environ.items() if k != 'LD_LIBRARY_PATH'})
+                reference = run(oracle, work, cargo_environment(sdk, work / 'sdk', native=False))
                 if reference.returncode != int(invalid) or (invalid and 'E0308' not in reference.stderr):
                     raise ValueError('independent metadata reader disagreed: ' + reference.stderr[-800:])
                 if operation == 'build' and not invalid:
@@ -307,6 +328,110 @@ fn main() { println!("{}", read(&23)); }
                         execution = run([program])
                         if execution.returncode or execution.stdout != '23\n':
                             raise ValueError('projection execution disagreed')
+    return True
+
+
+LIBRARY = """#![no_std]
+pub fn choose(x: u32) -> u32 {
+    if x < 10 {
+        let bits = x.wrapping_shl(33);
+        bits.rotate_right(2)
+    } else {
+        x.wrapping_neg()
+    }
+}
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests {
+    use core::marker::PhantomData;
+    #[derive(Debug)]
+    struct Tag<T> { marker: PhantomData<T> }
+    #[derive(Debug)]
+    struct Packet<T> { tag: Tag<T> }
+    #[test]
+    fn nested_debug() {
+        let packet: Packet<u32> = Packet { tag: Tag { marker: PhantomData } };
+        std::println!("{:?}", packet);
+    }
+}
+"""
+READER = """fn main() {
+    for x in [1u32, 9, 10, 4294967295] {
+        println!("{}", branch::choose(x));
+    }
+}
+"""
+DEBUG_OUTPUT = 'Packet { tag: Tag { marker: PhantomData<u32> } }'
+
+
+def library_run(toolchain, output, *, native):
+    lane = 'native' if native else 'sdk'
+    with tempfile.TemporaryDirectory(prefix='bluefe-library-') as tmp:
+        work = Path(tmp)
+        (work / 'src').mkdir()
+        (work / 'Cargo.toml').write_text('[package]\nname="branch"\nversion="0.0.0"\nedition="2024"\n'
+                                         '[workspace]\n[[bin]]\nname="reader"\npath="src/main.rs"\n')
+        provider = work / 'src/lib.rs'
+        consumer = work / 'src/main.rs'
+        provider.write_text(LIBRARY)
+        consumer.write_text(READER)
+        env = cargo_environment(toolchain, work, native=native)
+        cargo = toolchain / 'bin/cargo'
+        lock = run([cargo, 'generate-lockfile', '--offline'], work, env)
+        if lock.returncode:
+            raise ValueError('cannot prepare library workspace: ' + lock.stderr.strip())
+        binary = work / 'target/debug/reader'
+        outputs = []
+        for stage in ('test', 'prime', 'invalid', 'repair'):
+            test = stage == 'test'
+            invalid = stage == 'invalid'
+            if invalid:
+                previous = digest(binary)
+                provider.write_text(LIBRARY.replace('x.wrapping_neg()', 'true'))
+            if stage == 'repair':
+                provider.write_text(LIBRARY.replace('rotate_right(2)', 'rotate_left(1)'))
+            args = ['test', '--lib'] if test else ['build', '--bin', 'reader']
+            request, _, record = cargo_request(cargo, args, work, env)
+            record.update(lane=lane, stage=stage, provider_sha256=digest(provider), consumer_sha256=digest(consumer),
+                          binary_sha256=digest(binary) if binary.is_file() else None)
+            try:
+                expected = [] if invalid else (['branch'] if test else ['branch', 'reader'])
+                if request.returncode != (101 if invalid else 0) or record['built'] != expected:
+                    raise ValueError('unexpected library result for ' + lane + '/' + stage)
+                if native and not native_work(record, expected, 'build', invalid):
+                    raise ValueError('independent library work did not match ' + stage)
+                if test:
+                    record['stdout'] = '\n'.join(line for line in request.stdout.splitlines() if not line.startswith('{'))
+                    if DEBUG_OUTPUT not in record['stdout'] or '1 passed; 0 failed' not in record['stdout']:
+                        raise ValueError('nested Debug test did not run correctly')
+                elif invalid:
+                    if ('L0110' if native else 'E0308') not in record['error_codes']:
+                        raise ValueError('missing branch type mismatch')
+                    if record['binary_sha256'] != previous:
+                        raise ValueError('invalid branch edit overwrote the executable')
+                else:
+                    execution = run([binary])
+                    record['stdout'] = execution.stdout
+                    if execution.returncode or not execution.stdout or execution.stdout in outputs:
+                        raise ValueError('missing or stale branch output')
+                    outputs.append(execution.stdout)
+            except ValueError:
+                (output / 'library.stderr').write_text(request.stderr)
+                (output / 'library.stdout').write_text(request.stdout)
+                raise
+            finally:
+                with (output / 'library.jsonl').open('a') as stream:
+                    print(json.dumps(record, sort_keys=True), file=stream)
+        return outputs
+
+
+def native_library(toolchain, sdk, output):
+    reference = library_run(sdk, output, native=False)
+    candidate = library_run(toolchain, output, native=True)
+    if candidate != reference:
+        raise ValueError('branch execution disagreed with independent SDK')
     return True
 
 
@@ -318,22 +443,48 @@ def main():
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--require-independent', action='store_true')
+    parser.add_argument('--native-only', action='store_true',
+                        help='require a driver-free package and native library checks, recording unsupported async')
     args = parser.parse_args()
+    toolchain = args.toolchain.resolve()
+    sdk = args.sdk.resolve()
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
     result = dict(schema='bluefe-lustr-pairing-v1', compatibility=False,
+                  native_only=args.native_only, independent_native=False, independent_library=False,
+                  async_status='not_run', strict_mixed_build=False,
                   independent_projection=False, independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
     status = 1
+    failures = (ValueError, OSError, KeyError, subprocess.TimeoutExpired)
     try:
-        result.update(read_receipt(args.lustr_source.resolve(), args.toolchain.resolve(), args.sdk.resolve(), args.lustr_revision))
+        result.update(read_receipt(args.lustr_source.resolve(), toolchain, sdk, args.lustr_revision))
+        if args.native_only and result['rust_driver_installed']:
+            raise ValueError('--native-only requires a driver-free installation')
         result['bluefe_commit'] = git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD')
         result['bluefe_dirty'] = bool(git(Path(__file__).resolve().parents[1], 'status', '--porcelain', '--untracked-files=all'))
         result['pairing_script_sha256'] = digest(Path(__file__).resolve())
         result['bluefe_rust_source'] = bluefe_revision(Path(__file__).resolve().parents[1] / 'upstream/rust.pin')
-        result['independent_projection'] = projection(args.toolchain.resolve(), args.sdk.resolve(), args.output)
-        result.update(exercise(args.toolchain.resolve(), args.output))
-        status = int(args.require_independent and not result['independent_mixed'])
-    except (ValueError, OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        checks = [('projection', projection)]
+        if args.native_only:
+            checks.append(('library', native_library))
+        for name, check in checks:
+            try:
+                result['independent_' + name] = check(toolchain, sdk, args.output)
+            except failures as error:
+                if not args.native_only:
+                    raise
+                result[name + '_error'] = str(error)
+        result['independent_native'] = result['independent_projection'] and result['independent_library']
+        try:
+            result.update(exercise(toolchain, args.output, native_only=args.native_only))
+        except failures as error:
+            result.update(async_status='failed', async_error=str(error))
+            raise
+        passed = result['compatibility']
+        if args.native_only:
+            passed = result['independent_native'] and (result['independent_mixed'] or result['async_status'] == 'unsupported')
+        status = int(not passed or (args.require_independent and not result['independent_mixed']))
+    except failures as error:
         result['error'] = str(error)
     (args.output / 'pairing.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, sort_keys=True))
