@@ -144,6 +144,23 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', [], [], required)
 
+    def test_inventory_covers_reachable_dependencies_outside_the_workspace(self):
+        def package(name, kind):
+            return dict(id=name, targets=[dict(name=name, kind=[kind])])
+
+        def node(name, *deps):
+            return dict(id=name, deps=[dict(pkg=pkg, dep_kinds=[dict(kind=kind)]) for pkg, kind in deps])
+
+        metadata = dict(workspace_members=['client'],
+                        packages=[package('client', 'bin'), package('relay', 'lib'),
+                                  package('gate', 'lib'), package('testonly', 'lib')],
+                        resolve=dict(nodes=[node('client', ('relay', None), ('testonly', 'dev')),
+                                            node('relay', ('gate', None)), node('gate'), node('testonly')]))
+        inventory = V.workspace_inventory(metadata)
+        self.assertEqual(inventory, {('client', 'client', ('bin',)): {'relay'},
+                                     ('relay', 'relay', ('lib',)): {'gate'},
+                                     ('gate', 'gate', ('lib',)): set()})
+
     def test_workspace_graph_joins_edges_to_prior_outputs(self):
         src = self.root / 'src.rs'
         src.write_text('fn main() {}')
@@ -160,7 +177,7 @@ class VerificationTests(unittest.TestCase):
                                root_source_sha256=V.PAIR.digest(src), dependencies=[],
                                artifact_sha256=[V.PAIR.digest(output)]))
         proofs[1]['dependencies'].append(dict(metadata_input_sha256=V.PAIR.digest(metadata), archive_sha256=None))
-        expected = {('client', 'client', ('bin',)): {'policy'}}
+        expected = {('client', 'client', ('bin',)): {'policy'}, ('policy', 'policy', ('lib',)): set()}
         V.verify_workspace_graph('check', messages, proofs, expected)
         for rows, receipts in [(messages[::-1], proofs[::-1]), (messages, proofs[:-1]),
                                ([dict(messages[0], fresh=True), messages[1]], proofs)]:
@@ -168,9 +185,58 @@ class VerificationTests(unittest.TestCase):
                 V.verify_workspace_graph('check', rows, receipts, expected)
         with self.assertRaisesRegex(ValueError, 'omits'):
             V.verify_workspace_graph('check', messages, [proofs[0], dict(proofs[1], dependencies=[])], expected)
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', messages * 2, proofs * 2, expected)
+        other = dict(messages[0], package_id='other')
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', [messages[0], other, messages[1]],
+                                     [proofs[0], proofs[0], proofs[1]],
+                                     {**expected, ('other', 'policy', ('lib',)): set()})
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', messages, proofs, {key: set() for key in expected})
         proofs[1]['dependencies'][0]['metadata_input_sha256'] = '0' * 64
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', messages, proofs, expected)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_real_workspace_with_transitive_nonmember_and_invalid_edits(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        manifest = self.root / 'Cargo.toml'
+        manifest.write_text('[workspace]\nmembers=["relay","app"]\nexclude=["gate"]\nresolver="3"\n')
+        for name, dep in [('gate', None), ('relay', 'gate'), ('app', 'relay')]:
+            (self.root / name / 'src').mkdir(parents=True)
+            package = f'[package]\nname="{name}"\nversion="0.1.0"\nedition="2024"\n'
+            if dep:
+                package += f'[dependencies]\n{dep}={{path="../{dep}"}}\n'
+            (self.root / name / 'Cargo.toml').write_text(package)
+        (self.root / 'gate/src/lib.rs').write_text(
+            "#![no_std]\n#![forbid(unsafe_code)]\npub fn granted(f:bool,c:char)->bool { f && c != 'X' }\n")
+        (self.root / 'relay/src/lib.rs').write_text(
+            '#![no_std]\npub fn deliver(f:bool,c:char)->bool { gate::granted(f,c) }\n')
+        main = self.root / 'app/src/main.rs'
+        src = ('fn quota(n:u32)->u32 { if n == 0 { 0 } else { 84 / n } }\n'
+               "fn main() { let _v = if relay::deliver(true,'Y') { quota(12) } else { 0 }; }\n")
+        main.write_text(src)
+        env = V.PAIR.cargo_environment(tc, self.root)
+        result = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.root / 'valid'
+        output.mkdir()
+        V.verify_workspace(tc, manifest, output)
+        report = json.loads((output / 'verified-workspace.json').read_text())
+        self.assertEqual((report['workspace_targets'], report['graph_targets']), (2, 3))
+        self.assertEqual(report['cargo_lock_sha256'], V.PAIR.digest(self.root / 'Cargo.lock'))
+        for phase in ('check', 'build'):
+            witnesses = report['phases'][phase]['proofs']
+            self.assertEqual([r['crate'] for r in witnesses], ['gate', 'relay', 'app'])
+            self.assertEqual([len(r['dependencies']) for r in witnesses], [0, 1, 2])
+        for before, after, error in [('n == 0', 'n != 0', 'verification'), ('true', '3u8', 'mismatched types')]:
+            main.write_text(src.replace(before, after))
+            output = self.root / error
+            output.mkdir()
+            with self.assertRaisesRegex(ValueError, error):
+                V.verify_workspace(tc, manifest, output)
+            self.assertFalse((output / 'verified-workspace.json').exists())
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
     def test_real_workspace_verifies_a_guard_and_rejects_an_unsafe_edit(self):

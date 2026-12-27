@@ -227,8 +227,16 @@ def workspace_inventory(metadata):
     normal = {node['id']: {edge['pkg'] for edge in node['deps']
                             if any(kind['kind'] is None for kind in edge['dep_kinds'])}
               for node in metadata['resolve']['nodes']}
+    reachable = set(members)
+    pending = list(members)
+    while pending:
+        for dependency in normal[pending.pop()] - reachable:
+            reachable.add(dependency)
+            pending.append(dependency)
     required = {}
     for package in metadata['packages']:
+        if package['id'] not in reachable:
+            continue
         has_library = any(target['kind'] in (['lib'], ['rlib']) for target in package['targets'])
         for target in package['targets']:
             kinds = target['kind']
@@ -236,14 +244,15 @@ def workspace_inventory(metadata):
                 raise ValueError('verification excludes build scripts and procedural macros')
             if kinds in (['example'], ['test'], ['bench']):
                 continue
+            if kinds == ['bin'] and package['id'] not in members:
+                continue
             if kinds not in (['lib'], ['rlib'], ['bin']) or target.get('required-features'):
                 raise ValueError('unsupported or feature-gated workspace target')
-            if package['id'] in members:
-                deps = normal[package['id']].copy()
-                if has_library and kinds == ['bin']:
-                    deps.add(package['id'])
-                required[package['id'], target['name'], tuple(kinds)] = deps
-    if not required:
+            deps = normal[package['id']].copy()
+            if has_library and kinds == ['bin']:
+                deps.add(package['id'])
+            required[package['id'], target['name'], tuple(kinds)] = deps
+    if not required or {key[0] for key in required} != reachable:
         raise ValueError('workspace has no ordinary library or binary targets')
     return required
 
@@ -252,7 +261,7 @@ def verify_workspace_graph(operation, messages, proofs, required):
     artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
     if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
         raise ValueError('each workspace artifact must have a fresh proof')
-    reached, providers = set(), {}
+    reached, providers, ancestors = {}, {}, {}
     for message, row in zip(artifacts, proofs, strict=True):
         target = message['target']
         name = target['name'].replace('-', '_')
@@ -270,16 +279,30 @@ def verify_workspace_graph(operation, messages, proofs, required):
             if (not isinstance(edge, dict) or 'archive_sha256' not in edge
                     or (edge.get('metadata_input_sha256'), edge['archive_sha256']) not in providers):
                 raise ValueError('dependency has no verified predecessor')
-            dependencies.update(providers[edge['metadata_input_sha256'], edge['archive_sha256']])
+            if operation == 'build' and not library and edge['archive_sha256'] is None:
+                raise ValueError('no verified archive and metadata pair')
+            dependencies.add(providers[edge['metadata_input_sha256'], edge['archive_sha256']])
         key = (message['package_id'], target['name'], tuple(target['kind']))
-        if not required.get(key, set()).issubset(dependencies):
+        if key not in required or key in reached:
+            raise ValueError('unexpected compilation target')
+        if not required[key].issubset(dependencies):
             raise ValueError('proof omits a required Cargo dependency')
+        allowed = required[key].copy()
+        for package in required[key]:
+            allowed.update(ancestors[package])
+        if not dependencies.issubset(allowed):
+            raise ValueError('dependency has no verified predecessor')
+
         def bind(metadata, archive):
-            providers.setdefault((metadata, archive), set()).add(message['package_id'])
+            if providers.setdefault((metadata, archive), message['package_id']) != message['package_id']:
+                raise ValueError('unexpected compilation target')
         files = [Path(f) for f in message['filenames']]
         if library and operation == 'build':
             archives = [f for f in files if f.suffix == '.rlib']
-            if len(archives) != 1 or PAIR.digest(archives[0]) != outputs[0]:
+            metadata = [f for f in files if f.suffix == '.rmeta']
+            if (len(metadata) > 1 or len(files) != 1 + len(metadata)
+                    or (metadata and PAIR.digest(metadata[0]) != outputs[1])
+                    or len(archives) != 1 or PAIR.digest(archives[0]) != outputs[0]):
                 raise ValueError('missing or changed workspace archive')
             archive = archives[0]
             # Cargo exposes a hardlink at the target root for a workspace
@@ -297,9 +320,12 @@ def verify_workspace_graph(operation, messages, proofs, required):
                 raise ValueError('changed workspace output')
             if library:
                 bind(outputs[0], None)
-        reached.add(key)
-    if not required.keys() <= reached:
+        if library:
+            ancestors[message['package_id']] = allowed
+        reached[key] = row['root_source_sha256']
+    if required.keys() != reached.keys():
         raise ValueError('some ordinary workspace targets were never verified')
+    return reached
 
 
 def verify_workspace(toolchain, manifest, output):
@@ -317,7 +343,14 @@ def verify_workspace(toolchain, manifest, output):
                               '--filter-platform', 'x86_64-unknown-linux-gnu'], manifest.parent, env)
         if discovery.returncode:
             raise ValueError('frozen workspace discovery failed: ' + discovery.stderr.strip())
-        required = workspace_inventory(json.loads(discovery.stdout))
+        metadata = json.loads(discovery.stdout)
+        required = workspace_inventory(metadata)
+        members = set(metadata['workspace_members'])
+        inputs = {Path(metadata['workspace_root']) / 'Cargo.lock', manifest}
+        packages = {key[0] for key in required}
+        inputs.update(Path(p['manifest_path']) for p in metadata['packages'] if p['id'] in packages)
+        fingerprints = {path: PAIR.digest(path) for path in inputs}
+        sources = None
         phases = {}
         for operation in ('check', 'build'):
             log.write_text('')
@@ -332,10 +365,16 @@ def verify_workspace(toolchain, manifest, output):
             proofs = [json.loads(line) for line in log.read_text().splitlines()]
             if not PAIR.native_work(record, [p['crate'] for p in proofs], operation, False):
                 raise ValueError('workspace dispatch did not agree with the proof inventory')
-            verify_workspace_graph(operation, messages, proofs, required)
+            current = verify_workspace_graph(operation, messages, proofs, required)
+            if ((sources is not None and current != sources)
+                    or any(PAIR.digest(path) != value for path, value in fingerprints.items())):
+                raise ValueError('proof does not match the selected source')
+            sources = current
             phases[operation] = dict(proofs=proofs, elapsed_ns=record['elapsed_ns'])
         summary = dict(schema='bluefe-verified-workspace-v1', contract='scalar-ir-total-pure',
-                       compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'), workspace_targets=len(required),
+                       compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'),
+                       workspace_targets=sum(key[0] in members for key in required), graph_targets=len(required),
+                       cargo_lock_sha256=fingerprints[Path(metadata['workspace_root']) / 'Cargo.lock'],
                        phases=phases, backend_verified=False, tests_included=False)
         with (output / 'verified-workspace.json').open('x') as report:
             print(json.dumps(summary, sort_keys=True, indent=2), file=report)
