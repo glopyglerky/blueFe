@@ -458,6 +458,7 @@ fn main() {
 
 
 FRAME_PROVIDER = """#![no_std]
+pub const fn limit(n: u32) -> u32 { n }
 pub struct Envelope<T> { pub message: Message<T>, pub offset: Offset }
 pub struct Message<T> { pub body: T }
 pub struct Counter { pub value: u32 }
@@ -473,6 +474,7 @@ impl Counter {
 }
 """
 FRAME_CLIENT = """use std::{future::{poll_fn, Future}, task::{Context, Poll, Waker}};
+const OFFSET: u32 = replies::limit(4);
 fn delay(n: u32) -> impl Future<Output = u32> {
     let mut waiting = true;
     poll_fn(move |cx| {
@@ -489,7 +491,7 @@ async fn read() -> u32 {
     let first: u32 = delay(40).await;
     let envelope: replies::Envelope<replies::Counter> = replies::Envelope {
         message: replies::Message { body: replies::Counter { value: first } },
-        offset: replies::Offset { value: 4 },
+        offset: replies::Offset { value: OFFSET },
     };
     let delta: u32 = delay(2).await;
     let step = envelope.offset.advance(delta);
@@ -534,6 +536,7 @@ def record_run(toolchain, output, *, native, frames=False):
         if frames:
             client.write_text(FRAME_CLIENT)
             stages = [('prime', FRAME_PROVIDER),
+                      ('invalid-const', FRAME_PROVIDER.replace('const fn limit', 'fn limit')),
                       ('invalid-owner', FRAME_PROVIDER.replace('offset: Offset', 'offset: Counter')),
                       ('invalid', FRAME_PROVIDER.replace('delta: u32', 'delta: bool')
                        .replace('self.value.wrapping_add(delta)', 'if delta { self.value } else { 0 }')),
@@ -544,7 +547,7 @@ def record_run(toolchain, output, *, native, frames=False):
                                                 'pub valid: bool, pub code: u32').replace('{ 42 }', '{ 43 }'))]
         for stage, definition in stages:
             provider.write_text(definition)
-            bad = stage in ('invalid', 'invalid-owner')
+            bad = stage in ('invalid', 'invalid-owner', 'invalid-const')
             for operation in ('check', 'build'):
                 request, events, record = cargo_request(cargo, [operation, '--bin', 'decode'], work, env)
                 record.update(lane=lane, stage=stage, operation=operation, provider_sha256=digest(provider),
@@ -561,9 +564,10 @@ def record_run(toolchain, output, *, native, frames=False):
                         raise ValueError('SDK entered Lustr')
                     if bad:
                         errors = [e for e in events if e['reason'] == 'compiler-message' and e['message']['level'] == 'error']
+                        codes = ('L0631', 'E0015') if stage == 'invalid-const' else ('L0110', 'E0308')
                         if (not errors or any(e['target']['name'] != 'decode' for e in errors)
-                                or ('L0110' if native else 'E0308') not in record['error_codes']):
-                            raise ValueError('record edit did not reject the consumer type')
+                                or codes[0 if native else 1] not in record['error_codes']):
+                            raise ValueError('provider edit did not reject the consumer as expected')
                         if not previous or record['binary_sha256'] != previous:
                             raise ValueError('invalid record edit replaced executable')
                     elif operation == 'build':
