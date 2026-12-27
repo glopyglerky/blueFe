@@ -458,6 +458,7 @@ fn main() {
 
 
 FRAME_PROVIDER = """#![no_std]
+pub struct Envelope<T> { pub message: Message<T>, pub offset: Offset }
 pub struct Message<T> { pub body: T }
 pub struct Counter { pub value: u32 }
 pub struct Offset { pub value: u32 }
@@ -486,12 +487,14 @@ fn delay(n: u32) -> impl Future<Output = u32> {
 }
 async fn read() -> u32 {
     let first: u32 = delay(40).await;
-    let message: replies::Message<replies::Counter> =
-        replies::Message { body: replies::Counter { value: first } };
+    let envelope: replies::Envelope<replies::Counter> = replies::Envelope {
+        message: replies::Message { body: replies::Counter { value: first } },
+        offset: replies::Offset { value: 4 },
+    };
     let delta: u32 = delay(2).await;
-    let step = replies::Offset { value: 4 }.advance(delta);
+    let step = envelope.offset.advance(delta);
     let positive = replies::Counter { value: step }.positive();
-    if positive { message.body.advance(step) } else { 0 }
+    if positive { envelope.message.body.advance(step) } else { 0 }
 }
 fn main() {
     let mut future = Box::pin(read());
@@ -531,6 +534,7 @@ def record_run(toolchain, output, *, native, frames=False):
         if frames:
             client.write_text(FRAME_CLIENT)
             stages = [('prime', FRAME_PROVIDER),
+                      ('invalid-owner', FRAME_PROVIDER.replace('offset: Offset', 'offset: Counter')),
                       ('invalid', FRAME_PROVIDER.replace('delta: u32', 'delta: bool')
                        .replace('self.value.wrapping_add(delta)', 'if delta { self.value } else { 0 }')),
                       ('repair', FRAME_PROVIDER.replace('wrapping_add', 'wrapping_sub'))]
@@ -540,7 +544,7 @@ def record_run(toolchain, output, *, native, frames=False):
                                                 'pub valid: bool, pub code: u32').replace('{ 42 }', '{ 43 }'))]
         for stage, definition in stages:
             provider.write_text(definition)
-            bad = stage == 'invalid'
+            bad = stage in ('invalid', 'invalid-owner')
             for operation in ('check', 'build'):
                 request, events, record = cargo_request(cargo, [operation, '--bin', 'decode'], work, env)
                 record.update(lane=lane, stage=stage, operation=operation, provider_sha256=digest(provider),

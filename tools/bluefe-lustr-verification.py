@@ -47,6 +47,20 @@ fn main() { let _ok = policy::accept(drain(0)); }
 STRIDE = COUNTDOWN.replace('n != 0', 'n >= 7').replace('n -= 1', 'n -= 7')
 BRANCHED = STRIDE.replace('n -= 7;', '''if n == 9 { n -= 1; continue; }
         if n == 7 { n -= 6; } else { n = n.wrapping_sub(5); }''')
+DEBIT = """fn debit(balance: u32, charge: u32) -> u32 {
+    if balance >= charge { balance - charge } else { balance }
+}
+fn main() { let _ok = policy::accept(debit(42, 2)); }
+"""
+INCREASING = """fn grow(mut n: u8) -> u8 {
+    while n < 250 {
+        if n == 246 { n += 1; continue; }
+        if n > 245 { n += 6; } else { n = n.wrapping_add(5); }
+    }
+    n
+}
+fn main() { let _n = grow(255); let _ok = policy::accept(42); }
+"""
 # The concrete input terminates immediately in both versions. The contract
 # must still reject the version that can stall for other inputs.
 CASES = (
@@ -70,6 +84,18 @@ CASES = (
     Case('branch-bypass', POLICY, BRANCHED.replace('n -= 1; continue', 'continue'), 'verification'),
     Case('branch-overshoot', POLICY, BRANCHED.replace('wrapping_sub(5)', 'wrapping_sub(8)'), 'verification'),
     Case('branch-repair', POLICY, BRANCHED.replace('drain(0)', 'drain(19)')),
+    Case('ascending', POLICY, INCREASING),
+    Case('ascending-overflow', POLICY, INCREASING.replace('n += 6', 'n += 7'), 'verification'),
+    Case('ascending-weakened', POLICY, INCREASING.replace('n < 250', 'n <= 250'), 'verification'),
+    Case('ascending-reverse', POLICY, INCREASING.replace('wrapping_add(5)', 'wrapping_sub(5)'), 'verification'),
+    Case('ascending-stall', POLICY, INCREASING.replace('n += 1; continue', 'continue'), 'verification'),
+    Case('ascending-repair', POLICY, INCREASING.replace('n < 250', '249 >= n').replace('grow(255)', 'grow(0)')),
+    Case('debit', POLICY, DEBIT),
+    Case('debit-reversed', POLICY, DEBIT.replace('balance - charge', 'charge - balance')
+         .replace('debit(42, 2)', 'debit(2, 2)'), 'verification'),
+    Case('debit-bypass', POLICY, DEBIT.replace('balance >= charge', 'charge > 0 || balance >= charge'),
+         'verification'),
+    Case('debit-repair', POLICY, DEBIT.replace('balance >= charge', 'charge <= balance')),
     Case('argument-type', POLICY, MAIN.replace('42', 'true'), 'type'),
     Case('argument-repair', POLICY, MAIN),
     Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),

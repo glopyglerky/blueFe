@@ -272,11 +272,12 @@ class PairingTests(unittest.TestCase):
     def test_distinct_impl_owners_and_method_type_edit_across_suspension(self):
         P.record_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False, frames=True)
         rows = list(map(json.loads, (self.root / 'frames.jsonl').read_text().splitlines()))
-        self.assertEqual([row['stage'] for row in rows], ['prime', 'prime', 'invalid', 'invalid', 'repair', 'repair'])
+        self.assertEqual([row['stage'] for row in rows], ['prime', 'prime', 'invalid-owner', 'invalid-owner',
+                                                             'invalid', 'invalid', 'repair', 'repair'])
         self.assertEqual(len({row['consumer_sha256'] for row in rows}), 1)
-        self.assertEqual(len({row['provider_sha256'] for row in rows}), 3)
+        self.assertEqual(len({row['provider_sha256'] for row in rows}), 4)
         self.assertEqual((rows[1]['stdout'], rows[-1]['stdout']), ('42\n', '38\n'))
-        for row in rows[2:4]:
+        for row in rows[2:6]:
             self.assertIn('E0308', row['error_codes'])
             self.assertEqual(row['binary_sha256'], rows[1]['binary_sha256'])
 

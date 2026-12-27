@@ -422,6 +422,9 @@ class VerificationTests(unittest.TestCase):
             for stage in ('print', 'division', 'print-repair', 'division-repair', 'countdown',
                           'stride', 'stride-overshoot', 'stride-weakened', 'stride-repair',
                           'branched', 'branch-stall', 'branch-bypass', 'branch-overshoot', 'branch-repair',
+                          'debit', 'debit-reversed', 'debit-bypass', 'debit-repair',
+                          'ascending', 'ascending-overflow', 'ascending-weakened',
+                          'ascending-reverse', 'ascending-stall', 'ascending-repair',
                           'countdown-stalled', 'countdown-repair', 'argument-repair', 'provider-repair'):
                 self.assertEqual(stages[stage]['status'], 0)
             for stage in ('argument-type', 'provider-type'):
