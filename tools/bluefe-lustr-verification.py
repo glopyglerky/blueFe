@@ -45,6 +45,8 @@ COUNTDOWN = """fn drain(mut n: u32) -> u32 {
 fn main() { let _ok = policy::accept(drain(0)); }
 """
 STRIDE = COUNTDOWN.replace('n != 0', 'n >= 7').replace('n -= 1', 'n -= 7')
+BRANCHED = STRIDE.replace('n -= 7;', '''if n == 9 { n -= 1; continue; }
+        if n == 7 { n -= 6; } else { n = n.wrapping_sub(5); }''')
 # The concrete input terminates immediately in both versions. The contract
 # must still reject the version that can stall for other inputs.
 CASES = (
@@ -63,6 +65,11 @@ CASES = (
     Case('stride-overshoot', POLICY, STRIDE.replace('n -= 7', 'n -= 8'), 'verification'),
     Case('stride-weakened', POLICY, STRIDE.replace('n >= 7', 'n >= 6'), 'verification'),
     Case('stride-repair', POLICY, STRIDE.replace('n >= 7', '6 < n').replace('drain(0)', 'drain(255)')),
+    Case('branched', POLICY, BRANCHED),
+    Case('branch-stall', POLICY, BRANCHED.replace('n -= 6', 'n = n'), 'verification'),
+    Case('branch-bypass', POLICY, BRANCHED.replace('n -= 1; continue', 'continue'), 'verification'),
+    Case('branch-overshoot', POLICY, BRANCHED.replace('wrapping_sub(5)', 'wrapping_sub(8)'), 'verification'),
+    Case('branch-repair', POLICY, BRANCHED.replace('drain(0)', 'drain(19)')),
     Case('argument-type', POLICY, MAIN.replace('42', 'true'), 'type'),
     Case('argument-repair', POLICY, MAIN),
     Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),

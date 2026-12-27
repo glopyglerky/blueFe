@@ -341,6 +341,7 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(stages['noop']['built'], [])
             for stage in ('print', 'division', 'print-repair', 'division-repair', 'countdown',
                           'stride', 'stride-overshoot', 'stride-weakened', 'stride-repair',
+                          'branched', 'branch-stall', 'branch-bypass', 'branch-overshoot', 'branch-repair',
                           'countdown-stalled', 'countdown-repair', 'argument-repair', 'provider-repair'):
                 self.assertEqual(stages[stage]['status'], 0)
             for stage in ('argument-type', 'provider-type'):
