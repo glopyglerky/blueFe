@@ -52,6 +52,12 @@ DEBIT = """fn debit(balance: u32, charge: u32) -> u32 {
 }
 fn main() { let _ok = policy::accept(debit(42, 2)); }
 """
+LEDGER = POLICY + """pub fn debit(balance: u32, charge: u32) -> u32 {
+    if charge <= balance { balance - charge } else { balance }
+}
+"""
+LEDGER_CLIENT = """fn main() { let _ok = policy::accept(policy::debit(42, 2)); }
+"""
 INCREASING = """fn grow(mut n: u8) -> u8 {
     while n < 250 {
         if n == 246 { n += 1; continue; }
@@ -100,6 +106,10 @@ CASES = (
     Case('argument-repair', POLICY, MAIN),
     Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),
     Case('provider-repair', POLICY.replace('100', '40'), MAIN),
+    Case('ledger', LEDGER, LEDGER_CLIENT),
+    Case('ledger-overdraft', LEDGER.replace('charge <= balance', 'charge > balance'), LEDGER_CLIENT,
+         'provider-verification'),
+    Case('ledger-repair', LEDGER.replace('charge <= balance', 'balance >= charge'), LEDGER_CLIENT),
 )
 
 
@@ -180,13 +190,17 @@ def validate_proofs(record, messages, providers):
 def validate(record, messages, rejection, provider_changed, previous):
     native = record['lane'] == 'native'
     noop = record['stage'] == 'noop'
-    expected = ['policy'] if provider_changed else []
+    rejected_provider = rejection == 'provider-verification'
+    if rejected_provider and not provider_changed:
+        raise ValueError('provider rejection needs a provider edit')
+    expected = ['policy'] if provider_changed and not rejected_provider else []
     if not rejection and not noop:
         expected.append('client')
     if record['status'] != (101 if rejection else 0) or record['built'] != expected:
         raise ValueError('unexpected Cargo status or rebuilt targets')
     targets = [m['target']['name'] for m in messages if m.get('reason') == 'compiler-artifact']
-    if targets != (['policy'] if rejection else ['policy', 'client']):
+    completed = [] if rejected_provider else ['policy']
+    if targets != (completed if rejection else ['policy', 'client']):
         raise ValueError('unexpected Cargo artifacts')
     if native:
         if not PAIR.native_work(record, expected, record['operation'], bool(rejection)):
@@ -200,14 +214,17 @@ def validate(record, messages, rejection, provider_changed, previous):
         if errors:
             raise ValueError('compiler errors on accepted input')
         return
-    if not errors or any(m['target']['name'] != 'client' for m in errors):
-        raise ValueError('expected a consumer error')
+    failed_unit = 'policy' if rejected_provider else 'client'
+    if not errors or any(m['target']['name'] != failed_unit for m in errors):
+        raise ValueError(f'expected a {failed_unit} error')
     record['diagnostics'] = [m['message']['message'] for m in errors]
     verification = any(re.search(r'\bverification\b', message, re.I) for message in record['diagnostics'])
     record['verification_error'] = verification
-    if rejection == 'verification':
+    if rejection in ('verification', 'provider-verification'):
         if not verification:
             raise ValueError('missing verification diagnostic')
+        if rejected_provider and not any('sufficient balance' in m for m in record['diagnostics']):
+            raise ValueError('missing debit verification diagnostic')
     elif verification or ('L0110' if native else 'E0308') not in record['error_codes']:
         raise ValueError('missing type mismatch')
 

@@ -58,11 +58,16 @@ detection. The digest records evidence and cannot authorize an import.
 
 The proof checks a restricted property of Lustr's typed intermediate code.
 For example, unsigned division under an effective zero guard can pass.
+An unsigned debit can pass when every path to the subtraction establishes
+that the same two unchanged input parameters satisfy `charge <= balance`.
+This proves that the subtraction fits. It cannot decide whether a charge
+is authorized or whether another caller already spent that balance.
+
 A type mismatch, inverted guard, unchecked division, output operation,
-unproved cycle or unknown effect blocks certification. A straight-line
-unsigned countdown can pass when a guard guarantees at least the
-positive constant step before each decrement, the counter has no other
-writes in the body, and the remaining control flow provably terminates. This does not establish the
+unproved cycle or unknown effect blocks certification. Unsigned loops
+can count up or down. Each path back to the guard has to take one
+positive constant step in the same direction, within the available
+range. The remaining graph must terminate. This does not establish the
 program's business rules, safety of a deployed service, correctness of
 lowering or correctness of the machine code. Cargo configuration and the
 local filesystem must be trusted. The compiler and checkers are described
@@ -80,7 +85,13 @@ edit. The repair also executes the loop from 255. The stride control
 subtracts seven under `n >= 7`. It separately weakens the guard to six
 and increases the step to eight. The native verifier must refuse both
 edits even though the caller passes zero. The repair exercises `6 < n`
-from 255. Both lanes reject invalid types, preserve the previous binary on failures and
+from 255. Increasing loops also test overflow, changes in direction and a
+`continue` that skips progress.
+
+The debit control changes the guard in the library while leaving its
+client unchanged. A rejected library must produce no new artifact or
+proof, and the client must retain its prior executable. Repairing the
+guard must produce new evidence for both crates. Both lanes reject invalid types, preserve the previous binary on failures and
 execute repaired programs. A Cargo no-op must dispatch no compiler and
 emit no new proof. Both lanes write records to `verification.jsonl`.
 

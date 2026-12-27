@@ -42,6 +42,18 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 V.validate(self.record, [self.messages[0], modified], 'verification', False, 'saved')
 
+    def test_rejected_provider_cannot_publish_or_blame_client(self):
+        error = dict(reason='compiler-message', target=dict(name='policy'),
+                     message=dict(level='error', message='verification failed: sufficient balance'))
+        V.validate(self.record, [error], 'provider-verification', True, 'saved')
+        for messages in (self.messages, [self.messages[0], error],
+                         [dict(error, target=dict(name='client'))],
+                         [dict(error, message=dict(level='error', message='verification failed'))]):
+            with self.assertRaises(ValueError):
+                V.validate(self.record, messages, 'provider-verification', True, 'saved')
+        with self.assertRaises(ValueError):
+            V.validate(self.record, [error], 'provider-verification', False, 'saved')
+
     def test_type_and_verification_rejections_are_distinct(self):
         self.record['error_codes'] = ['L0110']
         with self.assertRaises(ValueError):
@@ -422,6 +434,7 @@ class VerificationTests(unittest.TestCase):
             for stage in ('print', 'division', 'print-repair', 'division-repair', 'countdown',
                           'stride', 'stride-overshoot', 'stride-weakened', 'stride-repair',
                           'branched', 'branch-stall', 'branch-bypass', 'branch-overshoot', 'branch-repair',
+                          'ledger', 'ledger-overdraft', 'ledger-repair',
                           'debit', 'debit-reversed', 'debit-bypass', 'debit-repair',
                           'ascending', 'ascending-overflow', 'ascending-weakened',
                           'ascending-reverse', 'ascending-stall', 'ascending-repair',
@@ -429,6 +442,9 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual(stages[stage]['status'], 0)
             for stage in ('argument-type', 'provider-type'):
                 self.assertEqual(stages[stage]['error_codes'], ['E0308'])
+            for stage in ('ledger', 'ledger-overdraft', 'ledger-repair'):
+                self.assertEqual(stages[stage]['consumer_sha256'], stages['ledger']['consumer_sha256'])
+                self.assertEqual(stages[stage]['built'], ['policy', 'client'])
             self.assertEqual(stages['provider-type']['built'], ['policy'])
             self.assertEqual(stages['provider-type']['consumer_sha256'], stages['argument-repair']['consumer_sha256'])
             self.assertEqual(stages['provider-repair']['built'], ['policy', 'client'])
