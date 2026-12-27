@@ -42,6 +42,14 @@ workspace report means both phases passed.
    invalidate the report even when the crate root stays identical. Each
    proof in the workspace report has a file count and a combined input
    digest. Paths and environment values stay out of that report.
+6. Compare the lockfile, the workspace root manifest and every selected
+   package manifest after each phase. This includes the virtual root when
+   the command starts from a member manifest. The report records the
+   lockfile and root manifest digests separately. `manifest_count` counts
+   distinct manifests. `manifests_sha256` binds the sorted pairs of
+   workspace-relative path and file digest, serialized with Python's
+   `json.dumps` using separators `(',', ':')`, then hashed as UTF-8.
+   The report omits the paths themselves.
 
 The runner checks snapshots at phase boundaries. Keep the workspace stable
 throughout the run. It assumes complete compiler dependency records and a

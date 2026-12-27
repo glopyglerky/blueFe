@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -266,6 +267,44 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'verification'):
             V.verify_workspace(tc, manifest, bad)
         self.assertFalse((bad / 'verified-workspace.json').exists())
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_member_invocation_tracks_the_virtual_workspace_manifest(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        root = self.root / 'Cargo.toml'
+        root.write_text('[workspace]\nresolver="3"\nmembers=["member"]\n')
+        member = self.root / 'member/Cargo.toml'
+        lib = member.parent / 'src/lib.rs'
+        lib.parent.mkdir(parents=True)
+        member.write_text('[package]\nname="rules"\nversion="0.1.0"\nedition="2024"\n')
+        lib.write_text('#![no_std]\npub fn quota() -> u32 { 42 }\n')
+        env = V.PAIR.cargo_environment(tc, self.root)
+        lock = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(lock.returncode, 0, lock.stderr)
+        original = V.PAIR.cargo_request
+
+        def edit_before_build(cargo, args, *rest, **options):
+            if args[0] == 'build':
+                root.write_text(root.read_text() + '\n[workspace.metadata]\nrevision=2\n')
+            return original(cargo, args, *rest, **options)
+
+        changed = self.root / 'changed'
+        changed.mkdir()
+        with (patch.object(V.PAIR, 'cargo_request', side_effect=edit_before_build),
+              self.assertRaisesRegex(ValueError, 'selected source')):
+            V.verify_workspace(tc, member, changed)
+        self.assertIn('revision=2', root.read_text())
+        self.assertFalse((changed / 'verified-workspace.json').exists())
+        stable = self.root / 'stable'
+        stable.mkdir()
+        V.verify_workspace(tc, member, stable)
+        report = json.loads((stable / 'verified-workspace.json').read_text())
+        self.assertEqual(report['workspace_manifest_sha256'], V.PAIR.digest(root))
+        self.assertEqual(report['manifest_count'], 2)
+        inventory = [['Cargo.toml', V.PAIR.digest(root)], ['member/Cargo.toml', V.PAIR.digest(member)]]
+        expected = hashlib.sha256(json.dumps(inventory, separators=(',', ':')).encode()).hexdigest()
+        self.assertEqual(report['manifests_sha256'], expected)
+        self.assertNotIn(str(self.root), json.dumps(report))
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
     def test_same_root_does_not_cover_different_module_contents(self):

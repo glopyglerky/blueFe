@@ -457,10 +457,14 @@ def verify_workspace(toolchain, manifest, output):
         jobs = 2 if len(names) == len(required) and len(names) > 1 else 1
         members = set(metadata['workspace_members'])
         workspace = Path(metadata['workspace_root'])
-        inputs = {workspace / 'Cargo.lock', manifest}
+        # Cargo omits a virtual root from packages. A member manifest can
+        # still inherit settings from it in both phases.
+        root_manifest = workspace / 'Cargo.toml'
+        manifests = {root_manifest, manifest}
         packages = {key[0] for key in required}
-        inputs.update(Path(p['manifest_path']) for p in metadata['packages'] if p['id'] in packages)
-        fingerprints = {path: PAIR.digest(path) for path in inputs}
+        manifests.update(Path(p['manifest_path']) for p in metadata['packages'] if p['id'] in packages)
+        lockfile = workspace / 'Cargo.lock'
+        fingerprints = {path: PAIR.digest(path) for path in manifests | {lockfile}}
         sources = None
         phases = {}
         for operation in ('check', 'build'):
@@ -497,10 +501,15 @@ def verify_workspace(toolchain, manifest, output):
                 proof['inputs_sha256'] = hashlib.sha256(json.dumps(
                     [files, environment, features], separators=(',', ':')).encode()).hexdigest()
             phases[operation] = dict(proofs=proofs, elapsed_ns=record['elapsed_ns'])
+        manifest_inputs = sorted((os.path.relpath(p, workspace), fingerprints[p]) for p in manifests)
         summary = dict(schema='bluefe-verified-workspace-v1', contract='scalar-ir-total-pure',
                        compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'),
                        workspace_targets=sum(key[0] in members for key in required), graph_targets=len(required),
-                       cargo_lock_sha256=fingerprints[Path(metadata['workspace_root']) / 'Cargo.lock'],
+                       cargo_lock_sha256=fingerprints[lockfile],
+                       workspace_manifest_sha256=fingerprints[root_manifest],
+                       manifest_count=len(manifests),
+                       manifests_sha256=hashlib.sha256(json.dumps(
+                           manifest_inputs, separators=(',', ':')).encode()).hexdigest(),
                        phases=phases, backend_verified=False, tests_included=False)
         with (output / 'verified-workspace.json').open('x') as report:
             print(json.dumps(summary, sort_keys=True, indent=2), file=report)
