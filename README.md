@@ -14,6 +14,14 @@ necessity and faster equivalent-workload evidence for any future divergence.
 This source checkpoint does not replace existing release assets. See the
 [native integration status](docs/bluefe/native-lustr-status.md).
 
+## Check a workspace at compile time
+
+The [verified workspace command](docs/bluefe/verified-workspaces.md) checks
+and builds ordinary Cargo workspace libraries and binaries with native Lustr.
+It validates source, dependency and output digests for each compiled unit.
+The first contract covers total, effect-free scalar IR. General Rust, other
+effects and correctness of the backend remain open.
+
 ## Use a packaged toolchain
 
 Use [preview-2026.11.09-2](https://github.com/glopyglerky/blueFe/releases/tag/preview-2026.11.09-2)

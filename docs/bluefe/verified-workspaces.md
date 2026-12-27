@@ -1,0 +1,60 @@
+# Verify a Cargo workspace with native Lustr
+
+Use a trusted Rust workspace with an existing lockfile, a driver-free Lustr
+package for Linux x86-64, and a new output directory outside the workspace.
+This command requires no SDK argument. It uses the package's Cargo and Lustr.
+
+```sh
+python3 tools/bluefe-lustr-verification.py \
+  --toolchain "$PACKAGE/toolchain" \
+  --manifest-path "$PROJECT/Cargo.toml" \
+  --output "$NEW_OUTPUT"
+```
+
+A zero exit and `verified-workspace.json` mean that both frozen Cargo check
+and build passed for the selected graph. The executables are under
+`target/debug` inside the output directory. The runner does not execute
+them. On failure, keep the diagnostics private. A failed run can leave
+individual compiler outputs and intermediate records. Only the final
+workspace report means both phases passed.
+
+## What the gate checks
+
+1. Verify the installed compiler component digests against the local package
+   receipt and reject a Rust driver or a mismatched compiler alias. The
+   package and its build provenance are trusted inputs.
+2. Discover the graph with frozen Cargo metadata. Reject host build scripts,
+   procedural macros, unsupported artifact kinds and targets with required
+   features. Select every ordinary library and binary member in the default
+   configuration. Tests, examples, benches and other feature sets are out
+   of scope. Dependencies must already be available to isolated Cargo.
+3. Use a fresh target, isolated worker and encoded `--lustr-verify=pure` flag.
+   Lustr checks typed scalar operations, termination and failure paths before
+   emitting each crate. It accepts imports only with matching worker-held
+   proof records. A file supplied by the caller cannot authorize an import.
+4. Require one native compilation and one proof per fresh artifact. Match
+   each root source digest and output digest. Check every recorded dependency
+   against already proved metadata and the paired link archive, if present.
+   Require all selected member targets and both phases before issuing the report.
+
+The proof checks a restricted property of Lustr's typed intermediate code.
+For example, unsigned division under an effective zero guard can pass.
+A type mismatch, inverted guard, unchecked division, output operation,
+cycle or unknown effect blocks certification. This does not establish the
+program's business rules, safety of a deployed service, correctness of
+lowering or correctness of the machine code. Cargo configuration and the
+local filesystem must be trusted. The compiler and checkers are described
+in [Lustr's verification record](https://github.com/glopyglerky/lustr/blob/next/docs/compiler-set/native-verification.md).
+
+## Exercise the controls
+
+With no manifest argument, pass `--sdk "$SDK"` to run an independent SDK
+comparison on the small two-crate controls. The native lane must reject
+effects even when the SDK correctly accepts them as ordinary Rust. Both
+lanes reject invalid types, preserve the previous binary on failures and
+execute repaired programs. A Cargo no-op must dispatch no compiler and
+emit no new proof. Both lanes write records to `verification.jsonl`.
+
+The Lustr pairing workflow runs these controls when both `native_only` and
+`verify_pure` are enabled. Its strict async qualification remains independent.
+A passing scalar verification run cannot satisfy the full language gate.

@@ -128,13 +128,13 @@ def cargo_environment(toolchain, root, *, native=True):
     return env
 
 
-def cargo_request(cargo, args, work, env):
+def cargo_request(cargo, args, work, env, *, jobs=2):
     trace = Path(env.get('LUSTR_TRACE_PATH', work / 'entry.jsonl'))
     work_trace = Path(env.get('LUSTR_WORK_PATH', work / 'work.jsonl'))
     trace.write_text('')
     work_trace.write_text('')
     start = time.monotonic_ns()
-    request = run([cargo, *args, '--frozen', '--message-format=json', '-j2',
+    request = run([cargo, *args, '--frozen', '--message-format=json', f'-j{jobs}',
                    *(['--', '--nocapture'] if args[0] == 'test' else [])], cwd=work, env=env)
     elapsed = time.monotonic_ns() - start
     messages = [json.loads(line) for line in request.stdout.splitlines() if line.startswith('{')]

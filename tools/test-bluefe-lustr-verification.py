@@ -1,0 +1,223 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('verification', Path(__file__).with_name('bluefe-lustr-verification.py'))
+V = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(V)
+
+
+class VerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.record = dict(lane='native', stage='print', operation='build', status=101, built=[], work=[],
+                           entries=[dict(engine='lust-failed', entry='daemon')], error_codes=[None],
+                           binary_sha256='saved')
+        self.messages = [dict(reason='compiler-artifact', target=dict(name='policy'), fresh=True),
+                         dict(reason='compiler-message', target=dict(name='client'),
+                              message=dict(level='error', message='verification'))]
+
+    def test_requires_one_native_rejection_and_preserved_output(self):
+        V.validate(self.record, self.messages, 'verification', False, 'saved')
+        for key, value in [('entries', []), ('entries', self.record['entries'] * 2),
+                           ('entries', [dict(engine='lustr', entry='rust-complement')]),
+                           ('work', [dict(event='driver-denied')]), ('work', [dict(event='rust-driver')]),
+                           ('status', 0), ('built', ['client']), ('binary_sha256', None), ('binary_sha256', 'new')]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                V.validate(dict(self.record, **{key: value}), self.messages, 'verification', False, 'saved')
+
+    def test_requires_verification_in_the_consumer_error(self):
+        error = self.messages[-1]
+        for field, update in [('target', dict(name='policy')), ('message', dict(level='warning')),
+                              ('message', dict(message='unverified', rendered='verification'))]:
+            modified = dict(error, **{field: {**error[field], **update}})
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                V.validate(self.record, [self.messages[0], modified], 'verification', False, 'saved')
+
+    def test_type_and_verification_rejections_are_distinct(self):
+        self.record['error_codes'] = ['L0110']
+        with self.assertRaises(ValueError):
+            V.validate(self.record, self.messages, 'type', False, 'saved')
+        self.messages[-1]['message']['message'] = 'bool'
+        V.validate(self.record, self.messages, 'type', False, 'saved')
+        with self.assertRaises(ValueError):
+            V.validate(self.record, self.messages, 'verification', False, 'saved')
+
+    def test_noop_requires_fresh_artifacts_and_no_dispatch(self):
+        record = dict(self.record, status=0, stage='noop', entries=[], error_codes=[])
+        messages = [self.messages[0], dict(reason='compiler-artifact', target=dict(name='client'), fresh=True)]
+        V.validate(record, messages, '', False, 'saved')
+        for changed in (dict(entries=self.record['entries']), dict(built=['client']), dict(work=[dict(event='native')])):
+            with self.assertRaises(ValueError):
+                V.validate(dict(record, **changed), messages, '', False, 'saved')
+        with self.assertRaises(ValueError):
+            V.validate(record, messages[:1], '', False, 'saved')
+
+    def test_native_check_is_isolated_and_retains_failure_evidence(self):
+        result = subprocess.CompletedProcess([], 0, stdout='', stderr='missing artifacts')
+        with (patch.dict(os.environ, RUSTFLAGS='host', CARGO_ENCODED_RUSTFLAGS='host', RUSTC_WRAPPER='host',
+                         LUST_DAEMON_SOCKET='host', LUST_CACHE_DIR='host', CARGO_TARGET_DIR='host'),
+              patch.object(V.PAIR, 'run', return_value=result) as command,
+              self.assertRaisesRegex(ValueError, 'native/check/prime')):
+            V.exercise(self.root, self.root, native=True)
+        self.assertEqual((self.root / 'failure.stderr').read_text(), result.stderr)
+        self.assertIn('failure', json.loads((self.root / 'verification.jsonl').read_text()))
+        self.assertEqual(command.call_args.args[0][:2], [self.root / 'bin/cargo', 'check'])
+        cwd, env = command.call_args.kwargs['cwd'], command.call_args.kwargs['env']
+        self.assertEqual(env['RUSTC'], str(self.root / 'bin/rustc'))
+        self.assertEqual(env['RUSTFLAGS'], '--lustr-verify=pure')
+        self.assertEqual(env['LUSTR_DENY_RUST_DRIVER'], '1')
+        self.assertNotIn('CARGO_ENCODED_RUSTFLAGS', env)
+        self.assertNotIn('RUSTC_WRAPPER', env)
+        for key in ('CARGO_TARGET_DIR', 'CARGO_HOME', 'LUST_DAEMON_SOCKET', 'LUST_CACHE_DIR'):
+            self.assertTrue(Path(env[key]).is_relative_to(cwd))
+
+    def test_installed_kit_must_be_driver_free(self):
+        kit = self.root / 'kit'
+        (kit / 'lib').mkdir(parents=True)
+        (kit / 'bin').mkdir()
+        (kit / 'bin/lustr').touch()
+        (kit / 'bin/rustc').symlink_to('lustr')
+        (self.root / 'bin').mkdir()
+        (self.root / 'bin/rustc').touch()
+        receipt = kit / 'lib/lustr-build.json'
+        for driver in (True, None, 0):
+            receipt.write_text(json.dumps(dict(schema='lustr-build-v1', rust_driver=driver)))
+            with self.assertRaises(ValueError):
+                V.require_native(kit, self.root)
+        hashes = {}
+        for name in V.PAIR.REQUIRED_COMPONENTS - {V.PAIR.HOST_COMPILER}:
+            (kit / name).touch()
+            hashes[name] = V.PAIR.digest(kit / name)
+        receipt.write_text(json.dumps(dict(schema='lustr-build-v1', rust_driver=False, sha256=hashes)))
+        V.require_native(kit, self.root)
+        (kit / 'bin/lust').write_text('modified')
+        with self.assertRaises(ValueError):
+            V.require_native(kit, self.root)
+        (kit / 'bin/lust').write_text('')
+        (kit / 'lib/librustc_driver-test.so').touch()
+        with self.assertRaises(ValueError):
+            V.require_native(kit, self.root)
+
+    def test_proof_matches_successful_unit_and_bytes(self):
+        output = self.root / 'client'
+        output.write_bytes(b'linked')
+        message = dict(reason='compiler-artifact', target=dict(name='client'),
+                       filenames=[str(output)], fresh=False)
+        providers = {'build': ['a' * 64, 'b' * 64]}
+        edge = dict(archive_sha256=providers['build'][0], metadata_input_sha256=providers['build'][1])
+        proof = dict(root_source_sha256='c' * 64, dependencies=[edge], schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                     crate='client', mode='build', functions=1, blocks=2, checked=1,
+                     artifact_sha256=[V.PAIR.digest(output)])
+        record = dict(lane='native', built=['client'], operation='build', proofs=[proof], consumer_sha256='c' * 64)
+        V.validate_proofs(record, [message], providers)
+        for changed in [[], [proof, proof], [dict(proof, crate='other')], [dict(proof, mode='check')],
+                        [dict(proof, scope='other')], [dict(proof, backend_verified=True)],
+                        [dict(proof, dependencies=[])], [dict(proof, root_source_sha256='f' * 64)],
+                        [dict(proof, dependencies=[dict(edge, archive_sha256='1' * 64)])],
+                        [dict(proof, dependencies=[dict(edge, metadata_input_sha256='2' * 64)])],
+                        [dict(proof, functions=0)], [dict(proof, blocks=0)]]:
+            with self.assertRaises(ValueError):
+                V.validate_proofs(dict(record, proofs=changed), [message], providers)
+        output.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            V.validate_proofs(record, [message], providers)
+
+    def test_workspace_rejects_external_code_and_incomplete_coverage(self):
+        target = dict(name='demo', kind=['bin'])
+        def inventory(t):
+            return dict(workspace_members=['demo'], packages=[dict(id='demo', targets=[t])],
+                        resolve=dict(nodes=[dict(id='demo', deps=[])]))
+        for unsupported in ('custom-build', 'proc-macro', 'cdylib'):
+            with self.assertRaises(ValueError):
+                V.workspace_inventory(inventory(dict(target, kind=[unsupported])))
+        with self.assertRaises(ValueError):
+            V.workspace_inventory(inventory(dict(target, **{'required-features': ['extra']})))
+        required = V.workspace_inventory(inventory(target))
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', [], [], required)
+
+    def test_workspace_graph_joins_edges_to_prior_outputs(self):
+        src = self.root / 'src.rs'
+        src.write_text('fn main() {}')
+        metadata = self.root / 'libpolicy.rmeta'
+        metadata.write_text('provider')
+        exe = self.root / 'client.rmeta'
+        exe.touch()
+        messages, proofs = [], []
+        for name, kind, output in [('policy', 'lib', metadata), ('client', 'bin', exe)]:
+            messages.append(dict(reason='compiler-artifact', package_id=name, target=dict(
+                name=name, kind=[kind], src_path=str(src)), filenames=[str(output)], fresh=False))
+            proofs.append(dict(schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                               crate=name, mode='check', functions=1, checked=1, blocks=1,
+                               root_source_sha256=V.PAIR.digest(src), dependencies=[],
+                               artifact_sha256=[V.PAIR.digest(output)]))
+        proofs[1]['dependencies'].append(dict(metadata_input_sha256=V.PAIR.digest(metadata), archive_sha256=None))
+        expected = {('client', 'client', ('bin',)): {'policy'}}
+        V.verify_workspace_graph('check', messages, proofs, expected)
+        for rows, receipts in [(messages[::-1], proofs[::-1]), (messages, proofs[:-1]),
+                               ([dict(messages[0], fresh=True), messages[1]], proofs)]:
+            with self.assertRaises(ValueError):
+                V.verify_workspace_graph('check', rows, receipts, expected)
+        with self.assertRaisesRegex(ValueError, 'omits'):
+            V.verify_workspace_graph('check', messages, [proofs[0], dict(proofs[1], dependencies=[])], expected)
+        proofs[1]['dependencies'][0]['metadata_input_sha256'] = '0' * 64
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', messages, proofs, expected)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_real_workspace_verifies_a_guard_and_rejects_an_unsafe_edit(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        V.require_native(tc, None)
+        (self.root / 'src').mkdir()
+        manifest = self.root / 'Cargo.toml'
+        manifest.write_text('[package]\nname="guard"\nversion="0.1.0"\nedition="2024"\n[workspace]\n')
+        main = self.root / 'src/main.rs'
+        src = ('fn ratio(x:u32) -> u32 { if x == 0 { 0 } else { 84 / x } }\n'
+               'fn main() { let _n = ratio(2); }\n')
+        main.write_text(src)
+        env = V.PAIR.cargo_environment(tc, self.root)
+        result = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(result.returncode, 0)
+        for name in ('valid', 'invalid'):
+            if name == 'invalid':
+                main.write_text(src.replace('x == 0', 'x != 0'))
+            output = self.root / name
+            output.mkdir()
+            receipt = output / 'verified-workspace.json'
+            if name == 'valid':
+                V.verify_workspace(tc, manifest, output)
+                self.assertEqual(set(json.loads(receipt.read_text())['phases']), {'check', 'build'})
+            else:
+                with self.assertRaisesRegex(ValueError, 'verification'):
+                    V.verify_workspace(tc, manifest, output)
+                self.assertFalse(receipt.exists())
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
+    def test_sdk_accepts_effects_and_rejects_type_edits(self):
+        V.exercise(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
+        records = list(map(json.loads, (self.root / 'verification.jsonl').read_text().splitlines()))
+        self.assertEqual(len(records), 2 * len(V.CASES))
+        for operation in ('check', 'build'):
+            stages = {r['stage']: r for r in records if r['operation'] == operation}
+            self.assertEqual(stages['noop']['built'], [])
+            for stage in ('print', 'division', 'print-repair', 'division-repair', 'argument-repair', 'provider-repair'):
+                self.assertEqual(stages[stage]['status'], 0)
+            for stage in ('argument-type', 'provider-type'):
+                self.assertEqual(stages[stage]['error_codes'], ['E0308'])
+            self.assertEqual(stages['provider-type']['built'], ['policy'])
+            self.assertEqual(stages['provider-type']['consumer_sha256'], stages['argument-repair']['consumer_sha256'])
+            self.assertEqual(stages['provider-repair']['built'], ['policy', 'client'])
+        self.assertEqual(stages['print']['stdout'], 'observed\n')
+        self.assertEqual(stages['argument-repair']['binary_sha256'], stages['provider-type']['binary_sha256'])
+
+
+if __name__ == '__main__':
+    unittest.main()

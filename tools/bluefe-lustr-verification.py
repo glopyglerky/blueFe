@@ -1,0 +1,367 @@
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import NamedTuple
+
+SPEC = importlib.util.spec_from_file_location('pairing', Path(__file__).with_name('bluefe-lustr-pairing.py'))
+PAIR = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PAIR)
+
+
+class Case(NamedTuple):
+    stage: str
+    provider: str
+    consumer: str
+    rejection: str = ''
+
+
+POLICY = """#![no_std]
+pub fn accept(x: u32) -> bool { x < 100 }
+"""
+MAIN = """fn main() { let _ok = policy::accept(42); }
+"""
+BRANCH = """fn choose(x: u32) -> u32 { if x < 50 { x } else { 1 } }
+fn main() {
+    let value = choose(42);
+    let _ok = policy::accept(value);
+}
+"""
+DIVISION = """fn divide(x: u32) -> u32 { 84 / x }
+fn main() {
+    let value = divide(2);
+    let _ok = policy::accept(value);
+}
+"""
+GUARDED = DIVISION.replace('84 / x', 'if x == 0 { 0 } else { 84 / x }')
+CASES = (
+    Case('prime', POLICY, MAIN),
+    Case('noop', POLICY, MAIN),
+    Case('print', POLICY, MAIN.replace('; }', '; println!("observed"); }'), 'verification'),
+    Case('print-repair', POLICY, BRANCH),
+    Case('division', POLICY, DIVISION, 'verification'),
+    Case('division-repair', POLICY, GUARDED),
+    Case('guard-inverted', POLICY, GUARDED.replace('x == 0', 'x != 0'), 'verification'),
+    Case('guard-repair', POLICY, MAIN.replace('42', '43')),
+    Case('argument-type', POLICY, MAIN.replace('42', 'true'), 'type'),
+    Case('argument-repair', POLICY, MAIN),
+    Case('provider-type', '#![no_std]\npub fn accept(x: bool) -> bool { x }\n', MAIN, 'type'),
+    Case('provider-repair', POLICY.replace('100', '40'), MAIN),
+)
+
+
+def require_native(toolchain, sdk):
+    receipt = json.loads((toolchain / 'lib/lustr-build.json').read_text())
+    if (receipt.get('schema') != 'lustr-build-v1' or receipt.get('rust_driver') is not False
+            or os.path.lexists(toolchain / PAIR.HOST_COMPILER)
+            or any((toolchain / 'lib').glob('librustc_driver*.so'))):
+        raise ValueError('verification requires a driver-free installation')
+    hashes = receipt.get('sha256')
+    components = PAIR.REQUIRED_COMPONENTS - {PAIR.HOST_COMPILER}
+    if not isinstance(hashes, dict) or set(hashes) != components:
+        raise ValueError('unexpected native component inventory')
+    for name in sorted(components):
+        if PAIR.digest(toolchain / name) != hashes[name]:
+            raise ValueError('installed component does not match its receipt')
+    rustc = toolchain / 'bin/rustc'
+    if not rustc.samefile(toolchain / 'bin/lustr') or (sdk and rustc.samefile(sdk / 'bin/rustc')):
+        raise ValueError('expected distinct installed Lustr and SDK compilers')
+
+
+def proof_outputs(row, op, library):
+    outputs = row.get('artifact_sha256')
+    if (row.get('schema') != 'lustr-purity-v1' or row.get('scope') != 'scalar-ir-total-pure'
+            or row.get('backend_verified') is not False or row.get('mode') != op
+            or type(row.get('functions')) is not int or row['functions'] < 1
+            or type(row.get('blocks')) is not int or row['blocks'] < row['functions']
+            or type(row.get('checked')) is not int or row['checked'] < 0
+            or not isinstance(outputs, list) or len(outputs) != (2 if library and op == 'build' else 1)
+            or any(not isinstance(h, str) or not re.fullmatch('[0-9a-f]{64}', h) for h in outputs)):
+        raise ValueError('malformed or mismatched proof')
+    return outputs
+
+
+def validate_proofs(record, messages, providers):
+    # Proofs are emitted once per successful native compilation. Cargo's
+    # fresh artifacts, SDK requests and rejected units emit no new proof.
+    proofs = record['proofs']
+    if record['lane'] != 'native':
+        if proofs:
+            raise ValueError('SDK emitted a native proof')
+        return
+    if [row.get('crate') for row in proofs] != record['built']:
+        raise ValueError('missing, extra or stale proof')
+    artifacts = {m['target']['name']: m for m in messages
+                 if m.get('reason') == 'compiler-artifact' and not m['fresh']}
+    for row in proofs:
+        name, op = row['crate'], record['operation']
+        outputs = proof_outputs(row, op, name == 'policy')
+        source = record['provider_sha256' if name == 'policy' else 'consumer_sha256']
+        if row.get('root_source_sha256') != source:
+            raise ValueError('proof covers different source bytes')
+        dependencies = row.get('dependencies')
+        if name == 'policy':
+            if dependencies != []:
+                raise ValueError('unexpected dependency in policy')
+        else:
+            provider = providers.get(op)
+            if not provider or not isinstance(dependencies, list) or len(dependencies) != 1:
+                raise ValueError('no matching provider proof')
+            edge = dependencies[0]
+            if (not isinstance(edge, dict) or 'archive_sha256' not in edge
+                    or edge['archive_sha256'] != (provider[0] if op == 'build' else None)
+                    or edge.get('metadata_input_sha256') not in provider):
+                raise ValueError('proof edge differs from the verified provider')
+        files = [Path(f) for f in artifacts[name]['filenames']]
+        if name == 'policy' and op == 'build':
+            archives = [f for f in files if f.suffix == '.rlib']
+            if len(archives) != 1:
+                raise ValueError('missing verified archive')
+            files = [archives[0], archives[0].with_suffix('.rmeta')]
+        if not files or [PAIR.digest(f) for f in files] != outputs:
+            raise ValueError('proof does not describe published bytes')
+        if name == 'policy':
+            providers[op] = outputs
+
+
+def validate(record, messages, rejection, provider_changed, previous):
+    native = record['lane'] == 'native'
+    noop = record['stage'] == 'noop'
+    expected = ['policy'] if provider_changed else []
+    if not rejection and not noop:
+        expected.append('client')
+    if record['status'] != (101 if rejection else 0) or record['built'] != expected:
+        raise ValueError('unexpected Cargo status or rebuilt targets')
+    targets = [m['target']['name'] for m in messages if m.get('reason') == 'compiler-artifact']
+    if targets != (['policy'] if rejection else ['policy', 'client']):
+        raise ValueError('unexpected Cargo artifacts')
+    if native:
+        if not PAIR.native_work(record, expected, record['operation'], bool(rejection)):
+            raise ValueError('unexpected compiler dispatch or native work')
+    elif record['entries'] or record['work']:
+        raise ValueError('SDK entered Lustr')
+    if (rejection or noop) and (not previous or record['binary_sha256'] != previous):
+        raise ValueError('last executable was lost or overwritten')
+    errors = [m for m in messages if m.get('reason') == 'compiler-message' and m['message']['level'] == 'error']
+    if not rejection:
+        if errors:
+            raise ValueError('compiler errors on accepted input')
+        return
+    if not errors or any(m['target']['name'] != 'client' for m in errors):
+        raise ValueError('expected a consumer error')
+    record['diagnostics'] = [m['message']['message'] for m in errors]
+    verification = any(re.search(r'\bverification\b', message, re.I) for message in record['diagnostics'])
+    record['verification_error'] = verification
+    if rejection == 'verification':
+        if not verification:
+            raise ValueError('missing verification diagnostic')
+    elif verification or ('L0110' if native else 'E0308') not in record['error_codes']:
+        raise ValueError('missing type mismatch')
+
+
+def exercise(toolchain, output, *, native):
+    lane = 'native' if native else 'sdk'
+    with tempfile.TemporaryDirectory(prefix='bluefe-pure-') as tmp:
+        root = Path(tmp)
+        (root / 'policy/src').mkdir(parents=True)
+        (root / 'src').mkdir()
+        package = '[package]\nname="client"\nversion="0.0.0"\nedition="2024"\n'
+        (root / 'Cargo.toml').write_text(package + '[workspace]\n[dependencies]\npolicy={path="policy"}\n')
+        (root / 'policy/Cargo.toml').write_text(package.replace('"client"', '"policy"'))
+        provider = root / 'policy/src/lib.rs'
+        consumer = root / 'src/main.rs'
+        binary = root / 'target/debug/client'
+        cargo = toolchain / 'bin/cargo'
+        env = PAIR.cargo_environment(toolchain, root, native=native)
+        proof_log = root / 'proofs.jsonl'
+        if native:
+            env['LUSTR_PROOF_PATH'] = str(proof_log)
+            env['LUST_DAEMON_IDLE'] = '120'
+            env['RUSTFLAGS'] = '--lustr-verify=pure'
+        providers = {}
+        for case in CASES:
+            provider_changed = not provider.exists() or provider.read_text() != case.provider
+            if provider_changed:
+                provider.write_text(case.provider)
+            if not consumer.exists() or consumer.read_text() != case.consumer:
+                consumer.write_text(case.consumer)
+            if case.stage == 'prime':
+                lock = PAIR.run([cargo, 'generate-lockfile', '--offline'], root, env)
+                if lock.returncode:
+                    raise ValueError('cannot prepare verification workspace: ' + lock.stderr.strip())
+            rejection = case.rejection if native or case.rejection == 'type' else ''
+            for operation in ('check', 'build'):
+                previous = PAIR.digest(binary) if binary.is_file() else None
+                proof_log.write_text('')
+                request, messages, record = PAIR.cargo_request(cargo, [operation], root, env)
+                record.update(lane=lane, stage=case.stage, operation=operation,
+                              provider_sha256=PAIR.digest(provider), consumer_sha256=PAIR.digest(consumer),
+                              binary_sha256=PAIR.digest(binary) if binary.is_file() else None)
+                try:
+                    if provider.read_text() != case.provider or consumer.read_text() != case.consumer:
+                        raise ValueError('compiler modified input')
+                    validate(record, messages, rejection, provider_changed, previous)
+                    record['proofs'] = [json.loads(line) for line in proof_log.read_text().splitlines()]
+                    validate_proofs(record, messages, providers)
+                    if operation == 'build' and not rejection:
+                        execution = PAIR.run([binary], root, env)
+                        record['stdout'] = execution.stdout
+                        if execution.returncode or execution.stdout != ('observed\n' if case.stage == 'print' else ''):
+                            raise ValueError('unexpected executable result')
+                except (OSError, ValueError) as error:
+                    record['failure'] = str(error)
+                    (output / 'failure.stderr').write_text(request.stderr)
+                    (output / 'failure.stdout').write_text(request.stdout)
+                    raise ValueError(f'{lane}/{operation}/{case.stage}: {error}') from error
+                finally:
+                    with (output / 'verification.jsonl').open('a') as log:
+                        print(json.dumps(record, sort_keys=True), file=log)
+
+
+def workspace_inventory(metadata):
+    """Restrict the trusted Cargo input to ordinary default-feature Rust targets."""
+    members = set(metadata['workspace_members'])
+    normal = {node['id']: {edge['pkg'] for edge in node['deps']
+                            if any(kind['kind'] is None for kind in edge['dep_kinds'])}
+              for node in metadata['resolve']['nodes']}
+    required = {}
+    for package in metadata['packages']:
+        has_library = any(target['kind'] in (['lib'], ['rlib']) for target in package['targets'])
+        for target in package['targets']:
+            kinds = target['kind']
+            if any(k in ('custom-build', 'proc-macro') for k in kinds):
+                raise ValueError('verification excludes build scripts and procedural macros')
+            if kinds in (['example'], ['test'], ['bench']):
+                continue
+            if kinds not in (['lib'], ['rlib'], ['bin']) or target.get('required-features'):
+                raise ValueError('unsupported or feature-gated workspace target')
+            if package['id'] in members:
+                deps = normal[package['id']].copy()
+                if has_library and kinds == ['bin']:
+                    deps.add(package['id'])
+                required[package['id'], target['name'], tuple(kinds)] = deps
+    if not required:
+        raise ValueError('workspace has no ordinary library or binary targets')
+    return required
+
+
+def verify_workspace_graph(operation, messages, proofs, required):
+    artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
+    if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
+        raise ValueError('each workspace artifact must have a fresh proof')
+    reached, providers = set(), {}
+    for message, row in zip(artifacts, proofs, strict=True):
+        target = message['target']
+        name = target['name'].replace('-', '_')
+        library = target['kind'] in (['lib'], ['rlib'])
+        if not library and target['kind'] != ['bin']:
+            raise ValueError('unexpected compilation target')
+        if row.get('crate') != name or row.get('root_source_sha256') != PAIR.digest(Path(target['src_path'])):
+            raise ValueError('proof does not match the selected source')
+        outputs = proof_outputs(row, operation, library)
+        inputs = row.get('dependencies')
+        if not isinstance(inputs, list):
+            raise ValueError('missing dependency proof inventory')
+        dependencies = set()
+        for edge in inputs:
+            if (not isinstance(edge, dict) or 'archive_sha256' not in edge
+                    or (edge.get('metadata_input_sha256'), edge['archive_sha256']) not in providers):
+                raise ValueError('dependency has no verified predecessor')
+            dependencies.update(providers[edge['metadata_input_sha256'], edge['archive_sha256']])
+        key = (message['package_id'], target['name'], tuple(target['kind']))
+        if not required.get(key, set()).issubset(dependencies):
+            raise ValueError('proof omits a required Cargo dependency')
+        def bind(metadata, archive):
+            providers.setdefault((metadata, archive), set()).add(message['package_id'])
+        files = [Path(f) for f in message['filenames']]
+        if library and operation == 'build':
+            archives = [f for f in files if f.suffix == '.rlib']
+            if len(archives) != 1 or PAIR.digest(archives[0]) != outputs[0]:
+                raise ValueError('missing or changed workspace archive')
+            archive = archives[0]
+            # Cargo exposes a hardlink at the target root for a workspace
+            # package. The raw metadata stays beside the hashed archive.
+            candidates = [archive] + list(
+                (archive.parent / 'deps').glob(f'lib{name}-*.rlib'))
+            if not any(PAIR.digest(a) == outputs[0] and a.with_suffix('.rmeta').is_file()
+                       and PAIR.digest(a.with_suffix('.rmeta')) == outputs[1] for a in candidates):
+                raise ValueError('no verified archive and metadata pair')
+            bind(outputs[1], None)
+            bind(outputs[1], outputs[0])
+            bind(outputs[0], outputs[0])
+        else:
+            if not files or [PAIR.digest(f) for f in files] != outputs:
+                raise ValueError('changed workspace output')
+            if library:
+                bind(outputs[0], None)
+        reached.add(key)
+    if not required.keys() <= reached:
+        raise ValueError('some ordinary workspace targets were never verified')
+
+
+def verify_workspace(toolchain, manifest, output):
+    """Verify a trusted workspace in a new target directory without running it."""
+    manifest = manifest.resolve(strict=True)
+    output = output.resolve()
+    cargo = toolchain / 'bin/cargo'
+    with tempfile.TemporaryDirectory(prefix='bluefe-workspace-') as tmp:
+        env = PAIR.cargo_environment(toolchain, output)
+        log = output / 'proofs.jsonl'
+        env.update(LUST_DAEMON_IDLE='120', LUST_DAEMON_SOCKET=str(Path(tmp) / 'worker.sock'),
+                   LUSTR_PROOF_PATH=str(log), CARGO_ENCODED_RUSTFLAGS='--lustr-verify=pure')
+        args = ['--manifest-path', str(manifest)]
+        discovery = PAIR.run([cargo, 'metadata', *args, '--frozen', '--format-version=1',
+                              '--filter-platform', 'x86_64-unknown-linux-gnu'], manifest.parent, env)
+        if discovery.returncode:
+            raise ValueError('frozen workspace discovery failed: ' + discovery.stderr.strip())
+        required = workspace_inventory(json.loads(discovery.stdout))
+        phases = {}
+        for operation in ('check', 'build'):
+            log.write_text('')
+            result, messages, record = PAIR.cargo_request(
+                cargo, [operation, '--workspace', *args], manifest.parent, env, jobs=1)
+            (output / f'{operation}.stdout').write_text(result.stdout)
+            (output / f'{operation}.stderr').write_text(result.stderr)
+            if result.returncode:
+                errors = [m['message']['message'] for m in messages if m.get('reason') == 'compiler-message'
+                          and m['message']['level'] == 'error']
+                raise ValueError(f'workspace {operation} rejected: ' + (errors[0] if errors else result.stderr.strip()))
+            proofs = [json.loads(line) for line in log.read_text().splitlines()]
+            if not PAIR.native_work(record, [p['crate'] for p in proofs], operation, False):
+                raise ValueError('workspace dispatch did not agree with the proof inventory')
+            verify_workspace_graph(operation, messages, proofs, required)
+            phases[operation] = dict(proofs=proofs, elapsed_ns=record['elapsed_ns'])
+        summary = dict(schema='bluefe-verified-workspace-v1', contract='scalar-ir-total-pure',
+                       compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'), workspace_targets=len(required),
+                       phases=phases, backend_verified=False, tests_included=False)
+        with (output / 'verified-workspace.json').open('x') as report:
+            print(json.dumps(summary, sort_keys=True, indent=2), file=report)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--sdk', type=Path, help='independent SDK for the controls')
+    for name in ('toolchain', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--manifest-path', type=Path, help='verify a trusted Cargo workspace instead of the controls')
+    args = parser.parse_args()
+    if not args.sdk and not args.manifest_path:
+        parser.error('--sdk is required for differential controls')
+    toolchain, sdk = args.toolchain.resolve(), args.sdk.resolve() if args.sdk else None
+    require_native(toolchain, sdk)
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if args.manifest_path:
+        try:
+            verify_workspace(toolchain, args.manifest_path, args.output)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            parser.exit(1, f'blueFe verification failed: {exc}\n')
+        return
+    exercise(sdk, args.output, native=False)
+    exercise(toolchain, args.output, native=True)
+
+
+if __name__ == '__main__':
+    main()

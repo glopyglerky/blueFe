@@ -4,6 +4,7 @@ on:
     paths:
       - 'tools/*lustr-pairing.py'
       - 'tools/*lustr-project.py'
+      - 'tools/*lustr-verification.py'
       - 'tools/*solver-isolation.py'
       - 'tools/solver-isolation/**'
       - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'tools/*lustr-pairing.py'
       - 'tools/*lustr-project.py'
+      - 'tools/*lustr-verification.py'
       - 'tools/*solver-isolation.py'
       - 'tools/solver-isolation/**'
       - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
@@ -33,6 +35,10 @@ on:
         description: Require the mixed workload to avoid the complete Rust driver
         type: boolean
         default: true
+      verify_pure:
+        description: Test compile-time purity verification with native_only enabled
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -45,6 +51,7 @@ jobs:
       - run: |
           python3 tools/test-bluefe-lustr-pairing.py
           python3 tools/test-bluefe-lustr-project.py
+          python3 tools/test-bluefe-lustr-verification.py
           python3 tools/test-bluefe-solver-isolation.py
   installed:
     if: github.event_name == 'workflow_dispatch'
@@ -98,6 +105,7 @@ jobs:
           cargo fetch --locked --manifest-path compiler/native/Cargo.toml
           cargo fetch --locked --manifest-path crates/lustr-native-core/Cargo.toml
       - name: Construct the requested compiler
+        id: package
         working-directory: lustr-source
         env:
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/lust-reference/.git/objects
@@ -129,6 +137,16 @@ jobs:
             --toolchain "$RUNNER_TEMP/lustr-package/toolchain" \
             --output "$RUNNER_TEMP/lustr-pairing" \
             "${independent[@]}"
+      - name: Verify pure Cargo inputs and reject unsupported edits
+        if: ${{ !cancelled() && inputs.native_only && inputs.verify_pure && steps.package.outcome == 'success' }}
+        run: |
+          sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
+          BLUEFE_TEST_SDK="$sdk" BLUEFE_TEST_NATIVE="$RUNNER_TEMP/lustr-package/toolchain" \
+            python3 blueFe/tools/test-bluefe-lustr-verification.py
+          python3 blueFe/tools/bluefe-lustr-verification.py \
+            --sdk "$sdk" \
+            --toolchain "$RUNNER_TEMP/lustr-package/toolchain" \
+            --output "$RUNNER_TEMP/lustr-verification"
       - name: Retain pairing evidence and constructor failures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -141,6 +159,8 @@ jobs:
             ${{ runner.temp }}/lustr-pairing/failure.*
             ${{ runner.temp }}/lustr-pairing/async.*
             ${{ runner.temp }}/lustr-pairing/library.stderr
+            ${{ runner.temp }}/lustr-verification/verification.jsonl
+            ${{ runner.temp }}/lustr-verification/failure.*
             ${{ runner.temp }}/solver-isolation/*.json
             ${{ runner.temp }}/solver-isolation/check.*
             ${{ runner.temp }}/lustr-package/logs
