@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -328,6 +329,70 @@ def verify_workspace_graph(operation, messages, proofs, required):
     return reached
 
 
+def compiler_inputs(depfile, workspace):
+    """Read Lustr's own dep-info, excluding Cargo's aggregate target rules."""
+    sections = depfile.read_text().split('\n\n')
+    prefix = f'{depfile}: '
+    if not any(rule.startswith(prefix) for rule in sections):
+        return None
+    # The compiler repeats the entire input list on each output rule,
+    # then writes one terminal rule per file, including paths with spaces.
+    # Compare both representations so missing inputs cannot go unnoticed.
+    terminal = next((i for i, s in enumerate(sections) if s.endswith(':\n') or s.endswith(':')), None)
+    if not terminal or len(sections) > terminal + 2:
+        raise ValueError('invalid compiler dependency inventory')
+    leaves = sections[terminal].rstrip('\n').split('\n')
+    if any(not line.endswith(':') for line in leaves):
+        raise ValueError('invalid compiler source rule')
+    inputs = [line[:-1] for line in leaves]
+    suffix = ': ' + ' '.join(inputs)
+    if (any(not rule.endswith(suffix) for rule in sections[:terminal])
+            or sections[:terminal].count(prefix + ' '.join(inputs)) != 1):
+        raise ValueError('inconsistent compiler dependency inventory')
+    files = [workspace / name.replace('\\ ', ' ') for name in inputs]
+    environment = sections[terminal + 1] if len(sections) > terminal + 1 else ''
+    if any(not line.startswith('# env-dep:') for line in environment.splitlines()):
+        raise ValueError('invalid compiler environment inventory')
+    outputs = [Path(line[:-len(suffix)]) for line in sections[:terminal]]
+    return outputs, files, environment
+
+
+def workspace_sources(target_dir, workspace, messages):
+    """Join compiler source lists to Cargo's actual files, including hardlinks."""
+    inventory = {}
+    for depfile in target_dir.rglob('*.d'):
+        rule = compiler_inputs(depfile, workspace)
+        if rule is None:
+            continue
+        outputs, files, environment = rule
+        for path in outputs:
+            if path == depfile:
+                continue
+            stat = path.stat()
+            identity = stat.st_dev, stat.st_ino
+            if identity in inventory:
+                raise ValueError('ambiguous compiler dependency inventory')
+            inventory[identity] = files, environment
+
+    snapshots, digests = {}, {}
+    for artifact in messages:
+        if artifact.get('reason') != 'compiler-artifact':
+            continue
+        target = artifact['target']
+        key = artifact['package_id'], target['name'], tuple(target['kind'])
+        stat = Path(artifact['filenames'][0]).stat()
+        rule = inventory.get((stat.st_dev, stat.st_ino))
+        if not rule or not rule[0] or not rule[0][0].samefile(target['src_path']):
+            raise ValueError('missing compiler dependencies for selected source')
+        files, environment = rule
+        for path in files:
+            if path not in digests:
+                digests[path] = PAIR.digest(path)
+        snapshots[key] = ([(os.path.relpath(path, workspace), digests[path]) for path in files],
+                          environment, sorted(artifact['features']))
+    return snapshots
+
+
 def verify_workspace(toolchain, manifest, output):
     """Verify a trusted workspace in a new target directory without running it."""
     manifest = manifest.resolve(strict=True)
@@ -346,7 +411,8 @@ def verify_workspace(toolchain, manifest, output):
         metadata = json.loads(discovery.stdout)
         required = workspace_inventory(metadata)
         members = set(metadata['workspace_members'])
-        inputs = {Path(metadata['workspace_root']) / 'Cargo.lock', manifest}
+        workspace = Path(metadata['workspace_root'])
+        inputs = {workspace / 'Cargo.lock', manifest}
         packages = {key[0] for key in required}
         inputs.update(Path(p['manifest_path']) for p in metadata['packages'] if p['id'] in packages)
         fingerprints = {path: PAIR.digest(path) for path in inputs}
@@ -365,11 +431,20 @@ def verify_workspace(toolchain, manifest, output):
             proofs = [json.loads(line) for line in log.read_text().splitlines()]
             if not PAIR.native_work(record, [p['crate'] for p in proofs], operation, False):
                 raise ValueError('workspace dispatch did not agree with the proof inventory')
-            current = verify_workspace_graph(operation, messages, proofs, required)
+            roots = verify_workspace_graph(operation, messages, proofs, required)
+            observed = workspace_sources(Path(env['CARGO_TARGET_DIR']), workspace, messages)
+            if any(roots[key] != files[0][1] for key, (files, _, _) in observed.items()):
+                raise ValueError('proof does not match the selected source')
+            current = roots, observed
             if ((sources is not None and current != sources)
                     or any(PAIR.digest(path) != value for path, value in fingerprints.items())):
                 raise ValueError('proof does not match the selected source')
             sources = current
+            # Do not export local paths or environment values in the report.
+            for proof, (files, environment, features) in zip(proofs, observed.values(), strict=True):
+                proof['source_files'] = len(files)
+                proof['inputs_sha256'] = hashlib.sha256(json.dumps(
+                    [files, environment, features], separators=(',', ':')).encode()).hexdigest()
             phases[operation] = dict(proofs=proofs, elapsed_ns=record['elapsed_ns'])
         summary = dict(schema='bluefe-verified-workspace-v1', contract='scalar-ir-total-pure',
                        compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'),

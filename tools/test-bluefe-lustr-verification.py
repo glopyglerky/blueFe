@@ -198,6 +198,71 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', messages, proofs, expected)
 
+    def test_source_inventory_checks_all_rules_and_tracks_expansion_inputs(self):
+        target = self.root / 'target'
+        target.mkdir()
+        source = self.root / 'main.rs'
+        source.write_text('fn main() {}')
+        side = self.root / 'child file.rs'
+        side.write_text('fn run() {}')
+        output = target / 'libapp.rmeta'
+        output.write_bytes(b'metadata')
+        depfile = target / 'app.d'
+        messages = [dict(reason='compiler-artifact', package_id='app', features=['example'],
+                         target=dict(kind=['bin'], name='app', src_path=str(source)), filenames=[str(output)])]
+        files = r'main.rs child\ file.rs'
+        rule = (f'{depfile}: {files}\n\n{output}: {files}\n\n'
+                'main.rs:\nchild\\ file.rs:\n\n# env-dep:PROFILE=alpha\n')
+        depfile.write_text(rule)
+        snapshot = V.workspace_sources(target, self.root, messages)
+        side.write_text('fn run() { let _ = 1; }')
+        changed = V.workspace_sources(target, self.root, messages)
+        self.assertNotEqual(snapshot, changed)
+        depfile.write_text(rule.replace('alpha', 'beta'))
+        self.assertNotEqual(changed, V.workspace_sources(target, self.root, messages))
+        for invalid in (rule.replace('child\\ file.rs:\n', ''), rule.replace(files, 'main.rs', 1),
+                        rule.replace(str(output), str(depfile)), ''):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                depfile.write_text(invalid)
+                V.workspace_sources(target, self.root, messages)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_same_root_does_not_cover_different_module_contents(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        manifest = self.root / 'Cargo.toml'
+        manifest.write_text('[package]\nname="rules"\nversion="0.1.0"\nedition="2024"\n[workspace]\n')
+        module = self.root / 'src/policy.rs'
+        module.parent.mkdir()
+        (self.root / 'src/main.rs').write_text('mod policy;\nfn main() { let _n = policy::quota(5); }\n')
+        module.write_text('pub fn quota(n:u32)->u32 { if n==0 {0} else {84/n} }\n')
+        env = V.PAIR.cargo_environment(tc, self.root)
+        lock = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(lock.returncode, 0)
+        original = V.PAIR.cargo_request
+
+        def edit_before_build(cargo, args, *rest, **options):
+            if args[0] == 'build':
+                module.write_text(module.read_text().replace('84', '79'))
+            return original(cargo, args, *rest, **options)
+
+        changed = self.root / 'changed'
+        changed.mkdir()
+        with (patch.object(V.PAIR, 'cargo_request', side_effect=edit_before_build),
+              self.assertRaisesRegex(ValueError, 'selected source')):
+            V.verify_workspace(tc, manifest, changed)
+        self.assertIn('79', module.read_text())
+        self.assertFalse((changed / 'verified-workspace.json').exists())
+        stable = self.root / 'stable build'
+        stable.mkdir()
+        V.verify_workspace(tc, manifest, stable)
+        report = (stable / 'verified-workspace.json').read_text()
+        self.assertNotIn(str(self.root), report)
+        self.assertNotIn('policy.rs', report)
+        phases = json.loads(report)['phases']
+        checked, built = [phases[op]['proofs'][0] for op in ('check', 'build')]
+        self.assertEqual(checked['source_files'], 2)
+        self.assertEqual(checked['inputs_sha256'], built['inputs_sha256'])
+
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
     def test_real_workspace_with_transitive_nonmember_and_invalid_edits(self):
         tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()

@@ -36,6 +36,17 @@ workspace report means both phases passed.
    each root source digest and output digest. Check every recorded dependency
    against already proved metadata and the paired link archive, if present.
    Require all selected member targets and both phases before issuing the report.
+5. Match each Cargo artifact to its compiler dependency file by file identity.
+   Compare every declared source and expansion input, tracked environment
+   reads and selected features across phases. Editing a child module can
+   invalidate the report even when the crate root stays identical. Each
+   proof in the workspace report has a file count and a combined input
+   digest. Paths and environment values stay out of that report.
+
+The runner checks snapshots at phase boundaries. Keep the workspace stable
+throughout the run. It assumes complete compiler dependency records and a
+trusted filesystem. A transient edit restored between observations may escape
+detection. The digest records evidence and cannot authorize an import.
 
 The proof checks a restricted property of Lustr's typed intermediate code.
 For example, unsigned division under an effective zero guard can pass.
