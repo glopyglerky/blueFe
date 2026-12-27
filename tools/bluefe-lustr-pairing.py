@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import time
 import tempfile
@@ -443,9 +444,12 @@ RECORD_CLIENT = """use std::{future::Future, pin::pin, task::{Context, Poll, Wak
 async fn decode(input: replies::Reply) -> u32 {
     if input.valid { std::future::ready(input.code).await } else { 0 }
 }
+async fn read() -> u32 {
+    let result: u32 = decode(replies::Reply { code: replies::revision(), valid: true }).await;
+    result ^ 0u32
+}
 fn main() {
-    let reply = replies::Reply { code: replies::revision(), valid: true };
-    let mut task = pin!(decode(reply));
+    let mut task = pin!(read());
     let mut context = Context::from_waker(Waker::noop());
     let Poll::Ready(value) = task.as_mut().poll(&mut context) else { unreachable!() };
     println!("{value}");
@@ -453,24 +457,29 @@ fn main() {
 """
 
 
+def record_workspace(toolchain, work, native):
+    (work / 'src').mkdir()
+    (work / 'Cargo.toml').write_text('[package]\nname="replies"\nversion="0.0.0"\nedition="2024"\n'
+                                      '[workspace]\n[[bin]]\nname="decode"\npath="src/main.rs"\n')
+    provider = work / 'src/lib.rs'
+    client = work / 'src/main.rs'
+    provider.write_text(RECORD)
+    client.write_text(RECORD_CLIENT)
+    env = cargo_environment(toolchain, work, native=native)
+    cargo = toolchain / 'bin/cargo'
+    lock = run([cargo, 'generate-lockfile', '--offline'], work, env)
+    if lock.returncode:
+        raise ValueError('cannot lock record workspace: ' + lock.stderr.strip())
+    binary = work / 'target/debug/decode'
+    return cargo, env, provider, client, binary
+
+
 def record_run(toolchain, output, *, native):
     """Change the provider's field type under an unchanged async consumer."""
     lane = 'native' if native else 'sdk'
     with tempfile.TemporaryDirectory(prefix='bluefe-records-') as tmp:
         work = Path(tmp)
-        (work / 'src').mkdir()
-        (work / 'Cargo.toml').write_text('[package]\nname="replies"\nversion="0.0.0"\nedition="2024"\n'
-                                          '[workspace]\n[[bin]]\nname="decode"\npath="src/main.rs"\n')
-        provider = work / 'src/lib.rs'
-        client = work / 'src/main.rs'
-        provider.write_text(RECORD)
-        client.write_text(RECORD_CLIENT)
-        env = cargo_environment(toolchain, work, native=native)
-        cargo = toolchain / 'bin/cargo'
-        lock = run([cargo, 'generate-lockfile', '--offline'], work, env)
-        if lock.returncode:
-            raise ValueError('cannot lock record workspace: ' + lock.stderr.strip())
-        binary = work / 'target/debug/decode'
+        cargo, env, provider, client, binary = record_workspace(toolchain, work, native)
         previous = None
         for stage, definition in [('prime', RECORD), ('invalid', RECORD.replace('code: u32', 'code: bool')),
                                   ('repair', RECORD.replace('pub code: u32, pub valid: bool',
@@ -520,6 +529,57 @@ def record_pair(toolchain, sdk, output):
     return True
 
 
+def record_edits(toolchain, sdk, output, rounds):
+    """Alternate the two orders. Warm only the same target within an operation."""
+    timings = {}
+    with (output / 'record-edits.jsonl').open('x') as log:
+        for operation in ('check', 'build'):
+            with tempfile.TemporaryDirectory(prefix='bluefe-edits-') as tmp:
+                workspaces = {}
+                totals = {'native': [], 'sdk': []}
+                for lane, kit in [('native', toolchain), ('sdk', sdk)]:
+                    root = Path(tmp) / lane
+                    root.mkdir()
+                    workspaces[lane] = record_workspace(kit, root, lane == 'native')
+                for pair in range(rounds + 1):
+                    mask = 1000 + pair
+                    text = RECORD_CLIENT.replace('result ^ 0u32', f'result ^ {mask}u32')
+                    for lane in (['native', 'sdk'] if pair % 2 else ['sdk', 'native']):
+                        cargo, env, provider, client, binary = workspaces[lane]
+                        root = client.parents[1]
+                        client.write_text(text)
+                        request, events, row = cargo_request(cargo, [operation, '--bin', 'decode'], root, env, jobs=1)
+                        row.update(operation=operation, lane=lane, pair=pair, provider_sha256=digest(provider),
+                                   consumer_sha256=digest(client))
+                        try:
+                            built = ['decode'] if pair else ['replies', 'decode']
+                            artifacts = [e['target']['name'] for e in events if e.get('reason') == 'compiler-artifact']
+                            if (request.returncode or row['built'] != built or artifacts != ['replies', 'decode']
+                                    or provider.read_text() != RECORD or client.read_text() != text):
+                                raise ValueError('unexpected source or artifact reuse in record timing')
+                            if lane == 'native' and not native_work(row, built, operation, False):
+                                raise ValueError('missing independent record timing work')
+                            if lane == 'sdk' and (row['entries'] or row['work']):
+                                raise ValueError('SDK timed request entered Lustr')
+                            if operation == 'build':
+                                execution = run([binary], root, env)
+                                row['stdout'] = execution.stdout
+                                if execution.returncode or execution.stdout != f'{42 ^ mask}\n':
+                                    raise ValueError('incorrect or stale timed executable')
+                            if pair:
+                                totals[lane].append(row['elapsed_ns'])
+                        except (OSError, ValueError):
+                            (output / 'records.stderr').write_text(request.stderr)
+                            (output / 'records.stdout').write_text(request.stdout)
+                            raise
+                        finally:
+                            print(json.dumps(row, sort_keys=True), file=log, flush=True)
+                timings[operation] = dict(pairs=rounds,
+                    median_ms={name: statistics.median(values) / 1e6 for name, values in totals.items()},
+                    sdk_over_native=sum(totals['sdk']) / sum(totals['native']))
+    return timings
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--lustr-source', type=Path, required=True)
@@ -530,7 +590,12 @@ def main():
     parser.add_argument('--require-independent', action='store_true')
     parser.add_argument('--native-only', action='store_true',
                         help='require a driver-free package and native library checks, recording unsupported async')
+    parser.add_argument('--record-edits', type=int, default=0,
+                        help='time this even number of paired edits after strict native-only checks')
     args = parser.parse_args()
+    if args.record_edits and (not args.native_only or not args.require_independent
+                              or args.record_edits < 2 or args.record_edits % 2):
+        parser.error('--record-edits requires an even positive count, --native-only and --require-independent')
     toolchain = args.toolchain.resolve()
     sdk = args.sdk.resolve()
     args.output = args.output.resolve()
@@ -571,6 +636,10 @@ def main():
         if args.native_only and args.require_independent and result['independent_mixed']:
             result['independent_records'] = record_pair(toolchain, sdk, args.output)
             passed = passed and result['independent_records']
+        if args.record_edits and passed and result['independent_records']:
+            result['record_edits'] = record_edits(toolchain, sdk, args.output, args.record_edits)
+            if read_receipt(args.lustr_source.resolve(), toolchain, sdk, args.lustr_revision)['installed_sha256'] != result['installed_sha256']:
+                raise ValueError('installed package changed during measurements')
         status = int(not passed or (args.require_independent and not result['independent_mixed']))
     except failures as error:
         result['error'] = str(error)

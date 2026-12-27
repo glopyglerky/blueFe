@@ -69,7 +69,21 @@ the prior executable and accept the repaired provider with reordered fields.
 The provider also changes a returned value on repair. The SDK and native
 runs must both print 42 before the error and 43 after repair. See `records.jsonl` and
 `independent_records` in the report. This is a type and execution check.
-The scalar purity checker does not certify async frames or record layouts.
+The consumer binds a nested async call's output to a typed local after
+polling its child. The scalar purity checker does not certify async frames
+or record layouts.
+
+To time the same provider and consumer, pass `--record-edits 24` with
+`--native-only --require-independent`. This adds a separate check and build
+experiment after the correctness gates. Each compiler uses a fresh workspace
+per operation. A prime excluded from the summary builds the provider and
+consumer. Each timed edit changes one literal in the consumer and must
+recompile exactly that target. The two compiler orders alternate. Every
+new executable runs outside the timer and must print its own expected value.
+The `record_edits` section in `pairing.json` reports medians and total
+SDK time divided by native time. `record-edits.jsonl` includes the prime
+requests at pair zero, source digests, dispatch and compiler work. This
+experiment leaves `performance_qualified` false.
 
 For historical packages, only the native `L0405` refusal on the initial
 async check can yield a successful non-strict native-only exit with `async_status` set to

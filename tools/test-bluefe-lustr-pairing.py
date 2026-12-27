@@ -268,6 +268,25 @@ class PairingTests(unittest.TestCase):
                 self.assertEqual(build['stdout'], '42\n' if build['stage'] == 'prime' else '43\n')
         self.assertNotEqual(rows[1]['binary_sha256'], rows[-1]['binary_sha256'])
 
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK') and os.environ.get('BLUEFE_TEST_NATIVE'),
+                         'requires BLUEFE_TEST_NATIVE and BLUEFE_TEST_SDK')
+    def test_paired_record_timings_require_changed_native_consumer_outputs(self):
+        sdk = Path(os.environ['BLUEFE_TEST_SDK']).resolve()
+        native = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        report = P.record_edits(native, sdk, self.root, 2)
+        rows = list(map(json.loads, (self.root / 'record-edits.jsonl').read_text().splitlines()))
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(len({row['provider_sha256'] for row in rows}), 1)
+        self.assertEqual(len({row['consumer_sha256'] for row in rows}), 3)
+        for operation in ('check', 'build'):
+            timed = [row for row in rows if row['operation'] == operation and row['pair']]
+            self.assertEqual([row['lane'] for row in timed], ['native', 'sdk', 'sdk', 'native'])
+            self.assertTrue(all(row['built'] == ['decode'] for row in timed))
+            if operation == 'build':
+                self.assertEqual([row['stdout'] for row in timed], ['963\n', '963\n', '960\n', '960\n'])
+            elapsed = {k: sum(row['elapsed_ns'] for row in timed if row['lane'] == k) for k in ('sdk', 'native')}
+            self.assertEqual(report[operation]['sdk_over_native'], elapsed['sdk'] / elapsed['native'])
+
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_SDK'), 'requires BLUEFE_TEST_SDK')
     def test_sdk_runs_library_and_rejects_invalid_edit(self):
         values = P.library_run(Path(os.environ['BLUEFE_TEST_SDK']).resolve(), self.root, native=False)
