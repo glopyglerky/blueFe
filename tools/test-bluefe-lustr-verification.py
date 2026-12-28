@@ -435,6 +435,7 @@ class VerificationTests(unittest.TestCase):
                           'stride', 'stride-overshoot', 'stride-weakened', 'stride-repair',
                           'branched', 'branch-stall', 'branch-bypass', 'branch-overshoot', 'branch-repair',
                           'ledger', 'ledger-overdraft', 'ledger-repair',
+                          'partition', 'partition-reversed', 'partition-other', 'partition-repair',
                           'debit', 'debit-reversed', 'debit-bypass', 'debit-repair',
                           'ascending', 'ascending-overflow', 'ascending-weakened',
                           'ascending-reverse', 'ascending-stall', 'ascending-repair',
@@ -442,9 +443,11 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual(stages[stage]['status'], 0)
             for stage in ('argument-type', 'provider-type'):
                 self.assertEqual(stages[stage]['error_codes'], ['E0308'])
-            for stage in ('ledger', 'ledger-overdraft', 'ledger-repair'):
-                self.assertEqual(stages[stage]['consumer_sha256'], stages['ledger']['consumer_sha256'])
-                self.assertEqual(stages[stage]['built'], ['policy', 'client'])
+            for edits in [('ledger', 'ledger-overdraft', 'ledger-repair'),
+                          ('partition', 'partition-reversed', 'partition-other', 'partition-repair')]:
+                for stage in edits:
+                    self.assertEqual(stages[stage]['consumer_sha256'], stages[edits[0]]['consumer_sha256'])
+                    self.assertEqual(stages[stage]['built'], ['policy', 'client'])
             self.assertEqual(stages['provider-type']['built'], ['policy'])
             self.assertEqual(stages['provider-type']['consumer_sha256'], stages['argument-repair']['consumer_sha256'])
             self.assertEqual(stages['provider-repair']['built'], ['policy', 'client'])

@@ -58,6 +58,13 @@ LEDGER = POLICY + """pub fn debit(balance: u32, charge: u32) -> u32 {
 """
 LEDGER_CLIENT = """fn main() { let _ok = policy::accept(policy::debit(42, 2)); }
 """
+PARTITION = """#![no_std]
+pub const fn fits(total: u64, allocated: u64, count: u64) -> bool {
+    allocated <= total && count <= total - allocated && count <= total.div_ceil(2)
+}
+"""
+PARTITION_CLIENT = """fn main() { let _ok = policy::fits(9, 4, 5); }
+"""
 INCREASING = """fn grow(mut n: u8) -> u8 {
     while n < 250 {
         if n == 246 { n += 1; continue; }
@@ -110,6 +117,12 @@ CASES = (
     Case('ledger-overdraft', LEDGER.replace('charge <= balance', 'charge > balance'), LEDGER_CLIENT,
          'provider-verification'),
     Case('ledger-repair', LEDGER.replace('charge <= balance', 'balance >= charge'), LEDGER_CLIENT),
+    Case('partition', PARTITION, PARTITION_CLIENT),
+    Case('partition-reversed', PARTITION.replace('allocated <= total', 'allocated >= total'),
+         PARTITION_CLIENT, 'provider-verification'),
+    Case('partition-other', PARTITION.replace('total - allocated', 'total - count'),
+         PARTITION_CLIENT, 'provider-verification'),
+    Case('partition-repair', PARTITION.replace('allocated <= total', 'total >= allocated'), PARTITION_CLIENT),
 )
 
 

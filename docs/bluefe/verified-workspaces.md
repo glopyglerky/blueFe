@@ -91,7 +91,15 @@ from 255. Increasing loops also test overflow, changes in direction and a
 The debit control changes the guard in the library while leaving its
 client unchanged. A rejected library must produce no new artifact or
 proof, and the client must retain its prior executable. Repairing the
-guard must produce new evidence for both crates. Both lanes reject invalid types, preserve the previous binary on failures and
+guard must produce new evidence for both crates.
+
+The partition control uses a constant function with short-circuit guards.
+A reservation must fit the unused capacity and cannot exceed half the
+total rounded up. The native verifier must reject both a reversed guard
+and a subtraction using the wrong operand, even when the selected runtime
+inputs would succeed. The unchanged client must build again after repair.
+
+Both lanes reject invalid types, preserve the previous binary on failures and
 execute repaired programs. A Cargo no-op must dispatch no compiler and
 emit no new proof. Both lanes write records to `verification.jsonl`.
 
