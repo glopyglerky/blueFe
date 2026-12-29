@@ -1,0 +1,11 @@
+rust_revision = "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494"
+target = "x86_64-unknown-linux-gnu"
+cfg_version = "1.102.0-nightly (5b7b37aef 2026-11-08)"
+metadata_version = 12
+source_pin_sha256 = "ae93e7fb837097658ddda8881795aec4c6abe474b00f133806079a044c7dec2b"
+installed_closure_sha256 = "4050958d11657572bbaf6621743cb6b7963ce843b7a1759badf540bbb8c9f72d"
+
+[receipts]
+"sdk-receipt.json" = "4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7"
+"standard-sdk-receipt.json" = "fa35ba66edb2400611692c9c64a7575e0658b9876a03b0be0531aa4ed6658e9d"
+"artifact-tools.json" = "d1bd48f3b362645dce89172ce862f66189a1847c26e443f1861f9222021af9ff"

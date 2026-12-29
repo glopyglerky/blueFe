@@ -18,11 +18,46 @@ them. On failure, keep the diagnostics private. A failed run can leave
 individual compiler outputs and intermediate records. Only the final
 workspace report means both phases passed.
 
+## Independently replay a report
+
+Use a clean blueFe checkout and a second empty output location. Supply the
+original workspace and toolchain again. To verify the Lustr checkout against
+the build receipt, include `--lustr-source "$LUSTR" --lustr-revision "$COMMIT"`
+in **both** commands. An optional `--sdk "$SDK"` also checks the separate
+reference compiler and its standard library. Keep these options the same
+between runs.
+
+```sh
+python3 tools/bluefe-lustr-verification.py \
+  --toolchain "$PACKAGE/toolchain" \
+  --manifest-path "$PROJECT/Cargo.toml" \
+  --admit "$NEW_OUTPUT/verified-workspace.json" --output "$REPLAY_OUTPUT"
+```
+
+Replay starts a new worker, cache and target directory and repeats the
+proof and output checks. The v2 report binds both phases to the same build
+receipt, installed component digests, runtime trees, metadata SDK, blueFe
+source and runner. Each target binds its package version, selected source,
+profile, direct dependencies and actual outputs. The report also binds
+Cargo's compilation fingerprints, flags and host target. Its
+`admission_sha256` covers these fields and the complete proof records.
+Independent targets may finish in a different order. Elapsed times are
+excluded. Recomputed evidence must match before the new report appears.
+
+Use only the newly verified outputs. Replay does not authorize old files,
+accept a proof log as a compiler import, or guarantee atomic publication of
+compiler artifacts. The report is unsigned. Its digest compares independently
+checked runs and cannot establish who issued a report. A different input,
+a nonreproducible artifact or an older report requires fresh qualification.
+
 ## What the gate checks
 
 1. Verify the installed compiler component digests against the local package
    receipt and reject a Rust driver or a mismatched compiler alias. The
-   package and its build provenance are trusted inputs.
+   package and its build provenance are trusted inputs. The installed
+   metadata receipts and seven dependency files must match the reviewed
+   [metadata SDK](../../upstream/metadata-sdk.pin). The runner checks the
+   compiler again after each phase.
 2. Discover the graph with frozen Cargo metadata. Reject host build scripts,
    procedural macros, unsupported artifact kinds and targets with required
    features. Select every ordinary library and binary member in the default
@@ -101,7 +136,8 @@ inputs would succeed. The unchanged client must build again after repair.
 
 Both lanes reject invalid types, preserve the previous binary on failures and
 execute repaired programs. A Cargo no-op must dispatch no compiler and
-emit no new proof. Both lanes write records to `verification.jsonl`.
+emit no new proof. Both lanes write records to `verification.jsonl`. Successful runs bind
+that file to both compiler identities in `controls.json`.
 
 The Lustr pairing workflow runs these controls when both `native_only` and
 `verify_pure` are enabled. Its strict async qualification remains independent.

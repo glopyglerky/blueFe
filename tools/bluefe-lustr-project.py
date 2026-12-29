@@ -35,7 +35,7 @@ def archive(case, root):
     repo = Path(case["repository"]).resolve(strict=True)
     if PAIR.git(repo, "rev-parse", revision + "^{commit}") != revision:
         raise ValueError("project source is not a commit")
-    with subprocess.Popen(["git", "-C", repo, "archive", revision], stdout=subprocess.PIPE) as source:
+    with subprocess.Popen(["git", "-C", repo, "--no-replace-objects", "archive", revision], stdout=subprocess.PIPE) as source:
         extracted = subprocess.run(["tar", "-xf", "-", "-C", root], stdin=source.stdout, timeout=180)
         source.stdout.close()
         if source.wait(timeout=180) or extracted.returncode:
@@ -63,11 +63,9 @@ def observe(package, stage, result, entry, work, reference):
         raise ValueError("SDK control entered the candidate")
     # A changed target needs its own native record. Native work from another
     # crate or a helper embedded in a full Rust invocation cannot qualify it.
-    independent = bool(entry) and all(e.get("engine") == "lust" for e in entry) and bool(work) and all(
-        e.get("event") == "native" and e.get("crate", "").replace("-", "_") == target
-        and e.get("role") == "check" for e in work
-    )
+    independent = PAIR.native_work(dict(entries=entry, work=work), [target], "check", False)
     return dict(rebuilt=len(artifacts), entry=Counter(e["engine"] + "/" + e["entry"] for e in entry),
+                libraries_sha256=PAIR.fingerprint(PAIR.library_inputs(messages)),
                 work=Counter(e["event"] for e in work),
                 independent_edit=independent if not reference and stage in ("edit", "revert") else None)
 
@@ -145,13 +143,23 @@ def main():
     try:
         sdk = args.sdk.resolve()
         package = args.toolchain.resolve()
-        record.update(PAIR.read_receipt(args.lustr_source.resolve(), package, sdk, args.lustr_revision))
+
+        def inputs():
+            return PAIR.read_receipt(args.lustr_source.resolve(), package, sdk, args.lustr_revision, runner=__file__)
+
+        identity = inputs()
+        record.update(identity)
+        if args.require_independent and identity["bluefe_dirty"]:
+            raise ValueError("independent replay requires a clean blueFe checkout")
         cases = json.loads(args.cases.read_text())
         if not isinstance(cases, list) or not cases:
             raise ValueError("provide at least one trusted replay case")
         independent = [replay(case, sdk, package, args.output / "edits.jsonl") for case in cases]
-        record.update(compatibility=True, independent_edits=all(independent), cases=len(cases))
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        if inputs() != identity:
+            raise ValueError("compiler, SDK or source changed during replay")
+        record.update(compatibility=True, independent_edits=all(independent), cases=len(cases),
+                      inputs_sha256=PAIR.fingerprint(identity), edits_sha256=PAIR.digest(args.output / "edits.jsonl"))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
         record["error"] = str(error)
     (args.output / "projects.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     return int(not record["compatibility"] or args.require_independent and not record["independent_edits"])

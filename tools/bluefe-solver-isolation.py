@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -30,12 +31,50 @@ def graph(data):
 
 
 def verify_snapshot(closure, revision, tree, lock_digest):
-    evidence = Path(__file__).resolve().parents[1] / 'docs/bluefe/measurements/2026-12-26-solver-isolation'
+    evidence = PAIR.SOLVER
     identity = json.loads((evidence / 'isolation.json').read_text())
     if (revision, tree, lock_digest) != (identity['rust_source'], identity['donor_compiler_tree'], identity['lock_sha256']):
         raise ValueError('solver source, compiler tree or package lock changed')
     if closure != json.loads((evidence / 'graph.json').read_text()):
         raise ValueError('resolved edges, versions or features changed')
+
+
+DONOR_PATHS = ('compiler', 'COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT')
+
+
+def donor_identity(source, repo, sdk):
+    if PAIR.git(source, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('Lustr checkout contains uncommitted files')
+    pin = tomllib.loads((source / 'upstream/bluefe-core.pin').read_text())
+    revision = pin['source']
+    snapshot = PAIR.solver_snapshot(revision, pin['rustc_sha256'], pin['cargo_sha256'])
+    commit, tree = PAIR.git(repo, 'rev-parse',
+                            revision + '^{commit}', revision + ':compiler').splitlines()
+    if (commit, tree) != (revision, snapshot['donor_compiler_tree']):
+        raise ValueError('solver donor revision or compiler tree differs from the reviewed snapshot')
+    identity = PAIR.bluefe_source(__file__)
+    identity.update(PAIR.metadata_identity(revision, source=source, sdk=sdk))
+    identity.update(source_commit=PAIR.git(source, 'rev-parse', 'HEAD'),
+                    source_tree=PAIR.git(source, 'rev-parse', 'HEAD^{tree}'),
+                    rust_source=revision, donor_compiler_tree=tree,
+                    rustc_sha256=pin['rustc_sha256'], cargo_sha256=pin['cargo_sha256'])
+    return identity
+
+
+def verify_donor(repo, revision, donor):
+    listing = PAIR.git(repo, 'ls-tree', '-r', revision, '--', *DONOR_PATHS)
+    paths = set()
+    for line in listing.splitlines():
+        mode, kind, blob, name = line.split(maxsplit=3)
+        path = donor / name
+        if kind != 'blob' or path.is_symlink() or mode != ('100755' if path.stat().st_mode & 0o111 else '100644'):
+            raise ValueError('unexpected solver donor file')
+        data = path.read_bytes()
+        if hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest() != blob:
+            raise ValueError('solver donor bytes differ from Git')
+        paths.add(path)
+    if paths != {p for p in donor.rglob('*') if p.is_symlink() or not p.is_dir()}:
+        raise ValueError('unexpected solver donor inventory')
 
 
 def main():
@@ -51,21 +90,19 @@ def main():
     result = dict(schema='bluefe-solver-isolation-v1', dependency_isolation=False,
                   lustr_integration=False, semantic_qualification=False)
     try:
-        pin = tomllib.loads((args.lustr_source / 'upstream/bluefe-core.pin').read_text())
         sdk = args.sdk.resolve()
-        if PAIR.digest(sdk / 'bin/rustc') != pin['rustc_sha256'] or PAIR.digest(sdk / 'bin/cargo') != pin['cargo_sha256']:
-            raise ValueError('solver SDK differs from Lustr pin')
-        revision = pin['source']
-        if PAIR.git(args.git_source, 'rev-parse', revision + '^{commit}') != revision:
-            raise ValueError('solver donor revision unavailable')
+        identity = donor_identity(args.lustr_source, args.git_source, sdk)
+        revision = identity['rust_source']
+        tree = identity['donor_compiler_tree']
         donor = out / 'donor'
         donor.mkdir()
-        archive = subprocess.Popen(['git', '-C', str(args.git_source), 'archive', revision,
-                                    '--', 'compiler', 'COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT'], stdout=subprocess.PIPE)
+        archive = subprocess.Popen(['git', '-C', str(args.git_source), '--no-replace-objects',
+                                    'archive', revision, '--', *DONOR_PATHS], stdout=subprocess.PIPE)
         extract = subprocess.run(['tar', '-xf', '-', '-C', donor], stdin=archive.stdout, timeout=120)
         archive.stdout.close()
         if archive.wait(timeout=120) or extract.returncode:
             raise ValueError('pinned solver archive failed')
+        verify_donor(args.git_source, revision, donor)
         work = out / 'harness'
         (work / 'src').mkdir(parents=True)
         (work / 'src/lib.rs').write_text('pub use rustc_next_trait_solver;\n')
@@ -86,16 +123,23 @@ def main():
         meta = PAIR.run([sdk / 'bin/cargo', 'metadata', '--frozen', '--format-version=1', '--filter-platform=x86_64-unknown-linux-gnu'], cwd=work, env=env)
         if meta.returncode:
             raise ValueError('solver metadata failed')
-        closure = graph(json.loads(meta.stdout))
+        metadata = json.loads(meta.stdout)
+        for package in metadata['packages']:
+            if package['name'] in EXPECTED:
+                expected = donor / 'compiler' / package['name'] / 'Cargo.toml'
+                if Path(package['manifest_path']) != expected:
+                    raise ValueError('compiler package outside the reviewed solver donor')
+        closure = graph(metadata)
         (out / 'graph.json').write_text(json.dumps(closure, indent=2) + '\n')
-        tree = PAIR.git(args.git_source, 'rev-parse', revision + ':compiler')
+        verify_donor(args.git_source, revision, donor)
+        if donor_identity(args.lustr_source, args.git_source, sdk) != identity:
+            raise ValueError('solver inputs changed during isolation')
         verify_snapshot(closure, revision, tree, PAIR.digest(work / 'Cargo.lock'))
-        result.update(dependency_isolation=True, rust_source=revision,
-                      donor_compiler_tree=tree,
+        result.update(identity)
+        result.update(dependency_isolation=True, inputs_sha256=PAIR.fingerprint(identity),
                       compiler_packages=len(EXPECTED), external_packages=len(closure)-len(EXPECTED)-1,
-                      rustc_sha256=pin['rustc_sha256'], cargo_sha256=pin['cargo_sha256'],
                       lock_sha256=PAIR.digest(work / 'Cargo.lock'))
-    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         result['error'] = str(error)
     (out / 'isolation.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, sort_keys=True))

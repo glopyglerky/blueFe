@@ -143,6 +143,32 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.validate_proofs(record, [message], providers)
 
+    def test_fresh_provider_must_still_match_proved_metadata_and_archive(self):
+        archive = self.root / 'libpolicy.rlib'
+        metadata = archive.with_suffix('.rmeta')
+        archive.write_bytes(b'archive')
+        metadata.write_bytes(b'metadata')
+        message = dict(reason='compiler-artifact', target=dict(name='policy'),
+                       filenames=[str(archive)], fresh=False)
+        proof = dict(root_source_sha256='c' * 64, dependencies=[], schema='lustr-purity-v1',
+                     scope='scalar-ir-total-pure', backend_verified=False, crate='policy', mode='build',
+                     functions=1, blocks=1, checked=1, artifact_sha256=list(map(V.PAIR.digest, (archive, metadata))))
+        record = dict(lane='native', built=['policy'], operation='build', proofs=[proof], provider_sha256='c' * 64)
+        providers = {}
+        V.validate_proofs(record, [message], providers)
+        fresh = [dict(message, fresh=True)]
+        noop = dict(record, built=[], proofs=[])
+        V.validate_proofs(noop, fresh, providers)
+        with self.assertRaises(ValueError):
+            V.validate_proofs(dict(noop, provider_sha256='d' * 64), fresh, providers)
+        for path in (metadata, archive):
+            with self.subTest(path=path):
+                saved = path.read_bytes()
+                path.write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    V.validate_proofs(noop, fresh, providers)
+                path.write_bytes(saved)
+
     def test_workspace_rejects_external_code_and_incomplete_coverage(self):
         target = dict(name='demo', kind=['bin'])
         def inventory(t):
@@ -217,9 +243,114 @@ class VerificationTests(unittest.TestCase):
                                      {**expected, ('other', 'policy', ('lib',)): set()})
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', messages, proofs, {key: set() for key in expected})
+        repeated = dict(proofs[1], dependencies=proofs[1]['dependencies'] * 2)
+        with self.assertRaises(ValueError):
+            V.verify_workspace_graph('check', messages, [proofs[0], repeated], expected)
         proofs[1]['dependencies'][0]['metadata_input_sha256'] = '0' * 64
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', messages, proofs, expected)
+
+    def test_admission_replays_all_targets_and_rejects_stale_claims(self):
+        first = dict(target_sha256='a', dependency_targets=[], inputs_sha256='src', artifact_sha256=['out'])
+        second = dict(target_sha256='b', dependency_targets=['a'], inputs_sha256='client', checked=1)
+        independent = dict(target_sha256='c', dependency_targets=[])
+        phase = dict(proofs=[first, second, independent], elapsed_ns=1)
+        summary = dict(compiler=dict(bluefe_dirty=False, library='one'), request=dict(rustflags='pure'),
+                       phases=dict(check=phase, build=phase))
+        prior = self.root / 'previous.json'
+        identity = V.admission_digest(summary)
+        def candidate(previous, digest=identity):
+            prior.write_text(json.dumps(dict(previous, admission_sha256=digest)))
+        reordered = dict(phase, elapsed_ns=50, proofs=[independent, first, second])
+        candidate(dict(summary, phases=dict(check=reordered, build=phase)))
+        V.publish_workspace(self.root, summary, prior)
+        published = self.root / 'verified-workspace.json'
+        self.assertEqual(V.PAIR.read_json(published)['admission_sha256'], identity)
+        with self.assertRaises(FileExistsError):
+            V.publish_workspace(self.root, summary, prior)
+        published.unlink()
+        for changed in [dict(summary, compiler=dict(bluefe_dirty=False, library='other')),
+                        dict(summary, request=dict(rustflags='other')), dict(summary, phases=dict(build=phase))]:
+            candidate(changed, V.admission_digest(changed))
+            with self.assertRaises(ValueError):
+                V.publish_workspace(self.root, summary, prior)
+        for rows in ([second, first], [first, second, first], [first, dict(second, checked=0), independent],
+                     [dict(first, inputs_sha256='old'), second, independent],
+                     [dict(first, artifact_sha256=['old']), second, independent],
+                     [first, dict(second, dependency_targets=[]), independent]):
+            candidate(dict(summary, phases=dict(check=dict(phase, proofs=rows), build=phase)))
+            with self.assertRaises(ValueError):
+                V.publish_workspace(self.root, summary, prior)
+        candidate(summary)
+        prior.write_text('{"admission_sha256": "stale",' + prior.read_text()[1:])
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            V.publish_workspace(self.root, summary, prior)
+        self.assertFalse(published.exists())
+
+    def test_cargo_fingerprints_bind_flags_and_profile(self):
+        directory = self.root / 'unit/fingerprint'
+        directory.mkdir(parents=True)
+        path = directory / 'lib-unit.json'
+        def write(flags, profile=1, target=0):
+            path.write_text(json.dumps(dict(rustflags=flags, compile_kind=target, profile=profile)))
+        pure = ['--lustr-verify=pure']
+        write(pure)
+        expected = V.cargo_fingerprints(self.root, 1)
+        write(pure, profile=2)
+        self.assertNotEqual(expected, V.cargo_fingerprints(self.root, 1))
+        for flags, target in (([], 0), (pure, 1), (pure + ['--cfg=stale'], 0)):
+            write(flags, target=target)
+            with self.assertRaises(ValueError):
+                V.cargo_fingerprints(self.root, 1)
+        path.unlink()
+        with self.assertRaises(ValueError):
+            V.cargo_fingerprints(self.root, 1)
+
+    def test_cargo_target_identity_includes_version_and_source(self):
+        target = dict(name='app', kind=['bin'], src_path=str(self.root / 'app.rs'))
+        package = dict(id='app', name='app', version='1.2.3', source=None, targets=[target],
+                       manifest_path=str(self.root / 'Cargo.toml'))
+        required = {('app', 'app', ('bin',)): set()}
+        def select(pkg):
+            return V.selected_targets(dict(packages=[pkg]), required, self.root)
+        selected = select(package)
+        self.assertNotEqual(selected, select(dict(package, version='1.2.2')))
+        artifact = dict(reason='compiler-artifact', package_id='app', target=target, profile={},
+                        manifest_path=package['manifest_path'])
+        V.bind_targets([artifact], [{}], required, selected)
+        for stale in (dict(artifact, manifest_path='elsewhere'), dict(artifact, target=dict(target, src_path='old'))):
+            with self.assertRaises(ValueError):
+                V.bind_targets([stale], [{}], required, selected)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_stale_installed_metadata_is_rejected_before_cargo(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        metadata = self.root / 'lib/lustr-metadata'
+        metadata.mkdir(parents=True)
+        installed = tc / 'lib/lustr-metadata'
+        for name in ('sdk-receipt.json', 'standard-sdk-receipt.json', 'artifact-tools.json'):
+            (metadata / name).write_bytes((installed / name).read_bytes())
+        revision = V.PAIR.read_json(installed / 'sdk-receipt.json')['rust_revision']
+        with patch.object(V.PAIR, 'run') as run:
+            for name, field, stale in (('sdk-receipt.json', 'rust_revision', 'f' * 40),
+                                       ('standard-sdk-receipt.json', 'metadata_version', 11),
+                                       ('artifact-tools.json', 'target', 'x86_64-apple-darwin')):
+                path = metadata / name
+                data = V.PAIR.read_json(path)
+                data[field] = stale
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, 'installed metadata receipt'):
+                    V.PAIR.metadata_identity(revision, toolchain=self.root)
+                path.write_bytes((installed / name).read_bytes())
+            run.assert_not_called()
+
+    def test_mismatched_lustr_commit_or_tree_cannot_satisfy_verification(self):
+        receipt = dict(source_commit='a' * 40, source_tree='b' * 40, rust_source='c' * 40)
+        with (patch.object(V, 'require_native', return_value=receipt),
+              patch.object(V.PAIR, 'lustr_tree', return_value='d' * 40)):
+            for revision in ('a' * 40, 'e' * 40):
+                with self.assertRaisesRegex(ValueError, 'Lustr source differs'):
+                    V.compiler_identity(self.root, source=self.root, revision=revision)
 
     def test_source_inventory_checks_all_rules_and_tracks_expansion_inputs(self):
         target = self.root / 'target'

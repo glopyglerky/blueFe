@@ -127,7 +127,7 @@ CASES = (
 
 
 def require_native(toolchain, sdk):
-    receipt = json.loads((toolchain / 'lib/lustr-build.json').read_text())
+    receipt = PAIR.read_json(toolchain / 'lib/lustr-build.json')
     if (receipt.get('schema') != 'lustr-build-v1' or receipt.get('rust_driver') is not False
             or os.path.lexists(toolchain / PAIR.HOST_COMPILER)
             or any((toolchain / 'lib').glob('librustc_driver*.so'))):
@@ -142,6 +142,22 @@ def require_native(toolchain, sdk):
     rustc = toolchain / 'bin/rustc'
     if not rustc.samefile(toolchain / 'bin/lustr') or (sdk and rustc.samefile(sdk / 'bin/rustc')):
         raise ValueError('expected distinct installed Lustr and SDK compilers')
+    return receipt
+
+
+def compiler_identity(toolchain, sdk=None, source=None, revision=None):
+    receipt = require_native(toolchain, sdk)
+    if any(not re.fullmatch('[a-f0-9]{40}', receipt.get(k, ''))
+           for k in ('source_commit', 'source_tree', 'rust_source')):
+        raise ValueError('missing Lustr source or Rust SDK identity')
+    if source and (revision != receipt['source_commit'] or PAIR.lustr_tree(source, revision) != receipt['source_tree']):
+        raise ValueError('Lustr source differs from installed receipt')
+    result = PAIR.bluefe_source(__file__)
+    result.update(PAIR.metadata_identity(receipt['rust_source'], source=source, toolchain=toolchain, sdk=sdk))
+    fields = ('schema', 'source_commit', 'source_tree', 'rust_source', 'sha256', 'rust_driver')
+    result.update(build={k: receipt[k] for k in fields}, build_receipt_sha256=PAIR.digest(toolchain / 'lib/lustr-build.json'))
+    result['runtime_sha256'] = PAIR.runtime_identity(toolchain, receipt['sha256'], result['metadata_sdk'])
+    return result
 
 
 def proof_outputs(row, op, library):
@@ -167,8 +183,27 @@ def validate_proofs(record, messages, providers):
         return
     if [row.get('crate') for row in proofs] != record['built']:
         raise ValueError('missing, extra or stale proof')
-    artifacts = {m['target']['name']: m for m in messages
-                 if m.get('reason') == 'compiler-artifact' and not m['fresh']}
+    op = record['operation']
+    artifacts = {}
+    for message in messages:
+        if message.get('reason') != 'compiler-artifact':
+            continue
+        name = message['target']['name']
+        files = [Path(f) for f in message['filenames']]
+        if name == 'policy' and op == 'build':
+            archives = [f for f in files if f.suffix == '.rlib']
+            if len(archives) != 1:
+                raise ValueError('missing verified archive')
+            pair = [archives[0], archives[0].with_suffix('.rmeta')]
+            if files not in (archives, pair):
+                raise ValueError('unexpected provider files')
+            files = pair
+        outputs = [PAIR.digest(f) for f in files]
+        artifacts[name] = outputs
+        if message['fresh']:
+            source = record['provider_sha256' if name == 'policy' else 'consumer_sha256']
+            if providers.get((op, name)) != (source, outputs):
+                raise ValueError('fresh artifact no longer matches its proof')
     for row in proofs:
         name, op = row['crate'], record['operation']
         outputs = proof_outputs(row, op, name == 'policy')
@@ -188,14 +223,9 @@ def validate_proofs(record, messages, providers):
                     or edge['archive_sha256'] != (provider[0] if op == 'build' else None)
                     or edge.get('metadata_input_sha256') not in provider):
                 raise ValueError('proof edge differs from the verified provider')
-        files = [Path(f) for f in artifacts[name]['filenames']]
-        if name == 'policy' and op == 'build':
-            archives = [f for f in files if f.suffix == '.rlib']
-            if len(archives) != 1:
-                raise ValueError('missing verified archive')
-            files = [archives[0], archives[0].with_suffix('.rmeta')]
-        if not files or [PAIR.digest(f) for f in files] != outputs:
+        if artifacts[name] != outputs:
             raise ValueError('proof does not describe published bytes')
+        providers[op, name] = source, outputs
         if name == 'policy':
             providers[op] = outputs
 
@@ -361,7 +391,10 @@ def verify_workspace_graph(operation, messages, proofs, required):
                 raise ValueError('dependency has no verified predecessor')
             if operation == 'build' and not library and edge['archive_sha256'] is None:
                 raise ValueError('no verified archive and metadata pair')
-            dependencies.add(providers[edge['metadata_input_sha256'], edge['archive_sha256']])
+            package = providers[edge['metadata_input_sha256'], edge['archive_sha256']]
+            if package in dependencies:
+                raise ValueError('duplicate dependency in proof')
+            dependencies.add(package)
         key = (message['package_id'], target['name'], tuple(target['kind']))
         if key not in required or key in reached:
             raise ValueError('unexpected compilation target')
@@ -492,8 +525,76 @@ def align_workspace_artifacts(messages, proofs):
     return ordered
 
 
-def verify_workspace(toolchain, manifest, output):
+def selected_targets(metadata, required, workspace):
+    packages = {p['id']: p for p in metadata['packages']}
+    identities = {}
+    for package_id, name, kinds in required:
+        package = packages[package_id]
+        target, = [t for t in package['targets'] if (t['name'], tuple(t['kind'])) == (name, kinds)]
+        manifest = package['manifest_path']
+        normalized = dict(target, src_path=os.path.relpath(target['src_path'], workspace))
+        key = package_id, name, kinds
+        identities[key] = (manifest, target, PAIR.fingerprint([
+            package['name'], package['version'], package['source'], os.path.relpath(manifest, workspace), normalized]))
+    return identities
+
+
+def bind_targets(messages, proofs, required, targets):
+    libraries = {key[0]: identity for key, (_, _, identity) in targets.items() if key[2] != ('bin',)}
+    artifacts = (m for m in messages if m.get('reason') == 'compiler-artifact')
+    for message, proof in zip(artifacts, proofs, strict=True):
+        target = message['target']
+        key = message['package_id'], target['name'], tuple(target['kind'])
+        manifest, selected, identity = targets[key]
+        if message['manifest_path'] != manifest or target != selected:
+            raise ValueError('artifact differs from the selected Cargo target')
+        proof.update(target_sha256=identity, profile_sha256=PAIR.fingerprint(message['profile']),
+                     dependency_targets=sorted(libraries[dep] for dep in required[key]))
+
+
+def cargo_fingerprints(target, count):
+    files = {}
+    for path in target.rglob('fingerprint/*.json'):
+        data = json.loads(path.read_text())
+        if data['rustflags'] != ['--lustr-verify=pure'] or data['compile_kind'] != 0:
+            raise ValueError('unexpected Cargo flags or compilation target')
+        files[str(path.relative_to(target))] = PAIR.digest(path)
+    if len(files) != count:
+        raise ValueError('incomplete Cargo fingerprint inventory')
+    return PAIR.fingerprint(files)
+
+
+def admission_digest(summary):
+    phases = {}
+    for operation, phase in summary['phases'].items():
+        if set(phase) != {'proofs', 'elapsed_ns'} or type(phase['elapsed_ns']) is not int or phase['elapsed_ns'] < 0:
+            raise ValueError('invalid verification phase')
+        proofs = {}
+        for proof in phase['proofs']:
+            key = proof['target_sha256']
+            if key in proofs or not set(proof['dependency_targets']).issubset(proofs):
+                raise ValueError('invalid proof order or duplicate target')
+            proofs[key] = proof
+        phases[operation] = proofs
+    return PAIR.fingerprint(dict(summary, phases=phases))
+
+
+def publish_workspace(output, summary, prior):
+    identity = admission_digest(summary)
+    if prior is not None:
+        previous = PAIR.read_json(prior)
+        if (previous.pop('admission_sha256', None) != identity or admission_digest(previous) != identity
+                or summary['compiler']['bluefe_dirty']):
+            raise ValueError('workspace replay differs from the requested evidence')
+    with tempfile.NamedTemporaryFile(dir=output, mode='w') as report:
+        print(json.dumps(dict(summary, admission_sha256=identity), sort_keys=True, indent=2), file=report)
+        report.flush()
+        os.link(report.name, output / 'verified-workspace.json')
+
+
+def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revision=None, admit=None):
     """Verify a trusted workspace in a new target directory without running it."""
+    compiler = compiler_identity(toolchain, sdk, source, revision)
     manifest = manifest.resolve(strict=True)
     output = output.resolve()
     cargo = toolchain / 'bin/cargo'
@@ -503,8 +604,9 @@ def verify_workspace(toolchain, manifest, output):
         env.update(LUST_DAEMON_IDLE='120', LUST_DAEMON_SOCKET=str(Path(tmp) / 'worker.sock'),
                    LUSTR_PROOF_PATH=str(log), CARGO_ENCODED_RUSTFLAGS='--lustr-verify=pure')
         args = ['--manifest-path', str(manifest)]
+        platform = compiler['metadata_sdk']['target']
         discovery = PAIR.run([cargo, 'metadata', *args, '--frozen', '--format-version=1',
-                              '--filter-platform', 'x86_64-unknown-linux-gnu'], manifest.parent, env)
+                              '--filter-platform', platform], manifest.parent, env)
         if discovery.returncode:
             raise ValueError('frozen workspace discovery failed: ' + discovery.stderr.strip())
         metadata = json.loads(discovery.stdout)
@@ -513,6 +615,7 @@ def verify_workspace(toolchain, manifest, output):
         jobs = 2 if len(names) == len(required) and len(names) > 1 else 1
         members = set(metadata['workspace_members'])
         workspace = Path(metadata['workspace_root'])
+        targets = selected_targets(metadata, required, workspace)
         # Cargo omits a virtual root from packages. A member manifest can
         # still inherit settings from it in both phases.
         root_manifest = workspace / 'Cargo.toml'
@@ -523,6 +626,7 @@ def verify_workspace(toolchain, manifest, output):
         fingerprints = {path: PAIR.digest(path) for path in manifests | {lockfile}}
         sources = None
         phases = {}
+        checked_artifacts = None
         for operation in ('check', 'build'):
             log.write_text('')
             result, messages, record = PAIR.cargo_request(
@@ -543,6 +647,7 @@ def verify_workspace(toolchain, manifest, output):
             if not PAIR.native_work(work, crates, operation, False):
                 raise ValueError('workspace dispatch did not agree with the proof inventory')
             roots = verify_workspace_graph(operation, messages, proofs, required)
+            bind_targets(messages, proofs, required, targets)
             observed = workspace_sources(Path(env['CARGO_TARGET_DIR']), workspace, messages)
             if any(roots[key] != files[0][1] for key, (files, _, _) in observed.items()):
                 raise ValueError('proof does not match the selected source')
@@ -550,6 +655,8 @@ def verify_workspace(toolchain, manifest, output):
             if ((sources is not None and current != sources)
                     or any(PAIR.digest(path) != value for path, value in fingerprints.items())):
                 raise ValueError('proof does not match the selected source')
+            if compiler_identity(toolchain, sdk, source, revision) != compiler:
+                raise ValueError('compiler or SDK changed during workspace verification')
             sources = current
             # Do not export local paths or environment values in the report.
             for proof, (files, environment, features) in zip(proofs, observed.values(), strict=True):
@@ -557,9 +664,16 @@ def verify_workspace(toolchain, manifest, output):
                 proof['inputs_sha256'] = hashlib.sha256(json.dumps(
                     [files, environment, features], separators=(',', ':')).encode()).hexdigest()
             phases[operation] = dict(proofs=proofs, elapsed_ns=record['elapsed_ns'])
+            if operation == 'check':
+                checked_artifacts = messages
+        verify_workspace_graph('check', checked_artifacts, phases['check']['proofs'], required)
         manifest_inputs = sorted((os.path.relpath(p, workspace), fingerprints[p]) for p in manifests)
-        summary = dict(schema='bluefe-verified-workspace-v1', contract='scalar-ir-total-pure',
-                       compiler_sha256=PAIR.digest(toolchain / 'bin/lust-core'),
+        summary = dict(schema='bluefe-verified-workspace-v2', contract='scalar-ir-total-pure',
+                       compiler=compiler, compiler_sha256=compiler['build']['sha256']['bin/lust-core'],
+                       cargo_fingerprints_sha256=cargo_fingerprints(Path(env['CARGO_TARGET_DIR']), 2 * len(required)),
+                       request=dict(target=platform, jobs=jobs, rustflags=env['CARGO_ENCODED_RUSTFLAGS'],
+                                    frozen=True, workspace=True, manifest_sha256=PAIR.fingerprint(
+                                        [os.path.relpath(manifest, workspace), fingerprints[manifest]])),
                        workspace_targets=sum(key[0] in members for key in required), graph_targets=len(required),
                        cargo_lock_sha256=fingerprints[lockfile],
                        workspace_manifest_sha256=fingerprints[root_manifest],
@@ -567,30 +681,42 @@ def verify_workspace(toolchain, manifest, output):
                        manifests_sha256=hashlib.sha256(json.dumps(
                            manifest_inputs, separators=(',', ':')).encode()).hexdigest(),
                        phases=phases, backend_verified=False, tests_included=False)
-        with (output / 'verified-workspace.json').open('x') as report:
-            print(json.dumps(summary, sort_keys=True, indent=2), file=report)
+        publish_workspace(output, summary, admit)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--sdk', type=Path, help='independent SDK for the controls')
+    parser.add_argument('--lustr-source', type=Path, help='verify the clean Lustr checkout against the build receipt')
+    parser.add_argument('--lustr-revision', help='expected Lustr source commit')
     for name in ('toolchain', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--manifest-path', type=Path, help='verify a trusted Cargo workspace instead of the controls')
+    parser.add_argument('--admit', type=Path, help='require fresh workspace replay to match this prior report')
     args = parser.parse_args()
+    if bool(args.lustr_source) != bool(args.lustr_revision):
+        parser.error('--lustr-source and --lustr-revision must be supplied together')
+    if args.admit and not args.manifest_path:
+        parser.error('--admit requires --manifest-path')
     if not args.sdk and not args.manifest_path:
         parser.error('--sdk is required for differential controls')
     toolchain, sdk = args.toolchain.resolve(), args.sdk.resolve() if args.sdk else None
-    require_native(toolchain, sdk)
+    inputs = dict(sdk=sdk, source=args.lustr_source, revision=args.lustr_revision)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    if args.manifest_path:
-        try:
-            verify_workspace(toolchain, args.manifest_path, args.output)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            parser.exit(1, f'blueFe verification failed: {exc}\n')
-        return
-    exercise(sdk, args.output, native=False)
-    exercise(toolchain, args.output, native=True)
+    try:
+        if args.manifest_path:
+            verify_workspace(toolchain, args.manifest_path, args.output, admit=args.admit, **inputs)
+            return
+        compiler = compiler_identity(toolchain, **inputs)
+        for kit, native in ((sdk, False), (toolchain, True)):
+            exercise(kit, args.output, native=native)
+            if compiler_identity(toolchain, **inputs) != compiler:
+                raise ValueError('compiler or SDK changed during verification')
+        result = dict(schema='bluefe-verification-controls-v1', compiler=compiler,
+                      records_sha256=PAIR.digest(args.output / 'verification.jsonl'))
+        (args.output / 'controls.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        parser.exit(1, f'blueFe verification failed: {exc}\n')
 
 
 if __name__ == '__main__':

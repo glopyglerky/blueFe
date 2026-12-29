@@ -108,6 +108,24 @@ retaining the async diagnostic and the failed independence field.
 Run `BLUEFE_TEST_SDK="$SDK" python3 tools/test-bluefe-lustr-pairing.py` to
 include the SDK fixture and the check for executable replacement after an error.
 
+### Source and SDK provenance
+
+The [metadata SDK pin](../../upstream/metadata-sdk.pin) selects Rust
+`5b7b37aefcb5b2fba3c2392bc9065b9e4602d494` and metadata format 12.
+The approved core and standard receipts and artifact tool inventory come
+from Lustr. Pairing checks these files against the clean Lustr checkout
+and the package, checks the actual SDK files and compiler version, then
+rechecks the inputs after the changed Cargo requests. Independent pairing
+also requires a clean blueFe checkout. Keep the output directory outside
+both repositories.
+
+The solver donor uses this SDK revision and compiler tree
+`9bb98adca40010656ac057f2c4103cf72f5cdc6f`. The protected blueFe compiler
+has its own [Rust source pin](../../upstream/rust.pin). Each runner checks
+the five protected scopes against blueFe HEAD independently of the donor.
+The `solver_snapshot` field identifies the reviewed graph and lock. Only
+the isolation command checks an extracted donor and compiles its harness.
+
 ### Solver isolation
 
 The [recorded isolation result](measurements/2026-12-26-solver-isolation/isolation.json)

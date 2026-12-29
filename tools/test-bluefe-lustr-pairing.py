@@ -124,6 +124,63 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_ambiguous_matching_and_stale_sdk_versions_rejected(self):
+        def git(root, *args):
+            if args[0] == 'status':
+                return ''
+            return self.tree if args[-1] == 'HEAD^{tree}' else self.rev
+
+        version = 'commit-hash: ' + self.rust + '\ncommit-hash: ' + 'f' * 40
+        with (patch.object(P, 'git', git),
+              patch.object(P, 'run', return_value=SimpleNamespace(returncode=0, stdout=version)),
+              self.assertRaisesRegex(ValueError, 'SDK version')):
+            P.read_receipt(self.source, self.tc, self.sdk, self.rev)
+
+    def test_metadata_sdk_checks_host_and_full_version(self):
+        pin = dict(cfg_version='1.102.0-nightly (333333333 2026-11-08)', target='x86_64-unknown-linux-gnu')
+        version = f"rustc {pin['cfg_version']}\ncommit-hash: {self.rust}\nhost: {pin['target']}"
+        with patch.object(P, 'run', return_value=SimpleNamespace(returncode=0, stdout=version)):
+            P.check_sdk_version(self.sdk, self.rust, pin)
+        for changed in (version.replace('1.102', '1.101'), version.replace('x86_64', 'aarch64'),
+                        version.replace(self.rust, 'f' * 40), version + '\nhost: x86_64-unknown-linux-gnu'):
+            with (patch.object(P, 'run', return_value=SimpleNamespace(returncode=0, stdout=changed)),
+                  self.assertRaisesRegex(ValueError, 'SDK version')):
+                P.check_sdk_version(self.sdk, self.rust, pin)
+
+    def test_protected_tree_is_independent_of_metadata_and_solver(self):
+        source = P.bluefe_source(__file__)
+        solver = P.read_json(P.SOLVER / 'isolation.json')
+        self.assertNotEqual(source['bluefe_rust_source'], solver['rust_source'])
+        self.assertNotEqual(source['bluefe_protected']['compiler'], solver['donor_compiler_tree'])
+        with self.assertRaisesRegex(ValueError, 'metadata SDK'):
+            P.metadata_identity(source['bluefe_rust_source'], toolchain=self.tc)
+        with patch.object(P, 'git', return_value='0' * 40), self.assertRaisesRegex(ValueError, 'protected source'):
+            P.bluefe_source(__file__)
+
+    def test_metadata_dependency_detects_same_size_substitution(self):
+        path = self.sdk / 'lib/driver.so'
+        item = dict(path='lib/driver.so', size=path.stat().st_size, sha256=P.digest(path))
+        self.assertEqual(P.checked_files(self.sdk, [item]), {item['path']: item['sha256']})
+        path.write_text('change')
+        with self.assertRaisesRegex(ValueError, 'metadata dependency'):
+            P.checked_files(self.sdk, [item])
+
+    def test_pairing_rechecks_inputs_even_without_timing(self):
+        output = self.root / 'report'
+        args = ['pairing', '--lustr-source', str(self.source), '--lustr-revision', self.rev,
+                '--sdk', str(self.sdk), '--toolchain', str(self.tc), '--output', str(output)]
+        identity = self.check()
+        changed = dict(identity, sdk_sha256=dict(identity['sdk_sha256'], driver='f' * 64))
+        mixed = dict(compatibility=True, independent_mixed=True, strict_mixed_build=True)
+        with (patch.object(sys, 'argv', args), patch.object(P, 'read_receipt', side_effect=[identity, changed]),
+              patch.object(P, 'exercise', return_value=mixed), patch.object(P, 'projection', return_value=True),
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(P.main(), 1)
+        report = P.read_json(output / 'pairing.json')
+        self.assertIn('changed', report['error'])
+        self.assertFalse(report['independent_mixed'])
+        self.assertFalse(report['independent_projection'])
+
     def test_modified_sdk_rejected(self):
         (self.sdk / 'lib/driver.so').write_text('different library')
         with self.assertRaises(ValueError):
@@ -219,6 +276,20 @@ class PairingTests(unittest.TestCase):
 
     def test_native_only_rejects_conflicting_async_route(self):
         self.assertEqual(self.rejected_async('--native-only', engine='lustr')[0], 1)
+
+    def test_fresh_library_inventory_covers_metadata_and_link_input(self):
+        paths = [self.root / name for name in ('p.rlib', 'p.rmeta', 'Cargo.toml', 'lib.rs')]
+        for path in paths:
+            path.write_text(path.name)
+        message = dict(reason='compiler-artifact', fresh=True, filenames=list(map(str, paths[:2])),
+                       manifest_path=str(paths[2]), features=[], profile={},
+                       target=dict(name='p', kind=['lib'], src_path=str(paths[3])))
+        initial = P.library_inputs([message])
+        self.assertEqual(len(initial), 1)
+        for path in paths:
+            path.write_text('changed')
+            self.assertNotEqual(P.library_inputs([message]), initial)
+            path.write_text(path.name)
 
     def test_library_needs_matching_native_dispatch_and_work(self):
         crates = ['branch', 'reader']

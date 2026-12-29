@@ -9,6 +9,7 @@ on:
       - 'tools/solver-isolation/**'
       - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
       - 'upstream/rust.pin'
+      - 'upstream/metadata-sdk.pin'
       - '.github/workflows/lustr-pairing.yml'
   push:
     branches: [main]
@@ -20,6 +21,7 @@ on:
       - 'tools/solver-isolation/**'
       - 'docs/bluefe/measurements/2026-12-26-solver-isolation/**'
       - 'upstream/rust.pin'
+      - 'upstream/metadata-sdk.pin'
       - '.github/workflows/lustr-pairing.yml'
   workflow_dispatch:
     inputs:
@@ -144,6 +146,8 @@ jobs:
           BLUEFE_TEST_SDK="$sdk" BLUEFE_TEST_NATIVE="$RUNNER_TEMP/lustr-package/toolchain" \
             python3 blueFe/tools/test-bluefe-lustr-verification.py
           python3 blueFe/tools/bluefe-lustr-verification.py \
+            --lustr-source "$GITHUB_WORKSPACE/lustr-source" \
+            --lustr-revision "$REQUESTED_LUSTR_REVISION" \
             --sdk "$sdk" \
             --toolchain "$RUNNER_TEMP/lustr-package/toolchain" \
             --output "$RUNNER_TEMP/lustr-verification"
@@ -160,6 +164,7 @@ jobs:
             ${{ runner.temp }}/lustr-pairing/async.*
             ${{ runner.temp }}/lustr-pairing/library.*
             ${{ runner.temp }}/lustr-pairing/records.*
+            ${{ runner.temp }}/lustr-verification/controls.json
             ${{ runner.temp }}/lustr-verification/verification.jsonl
             ${{ runner.temp }}/lustr-verification/failure.*
             ${{ runner.temp }}/solver-isolation/*.json

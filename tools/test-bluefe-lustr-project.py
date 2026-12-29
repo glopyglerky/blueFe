@@ -29,6 +29,15 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check()
 
+    def test_rejects_ambiguous_or_unknown_native_routes(self):
+        def independent():
+            return P.observe("example-lib", "edit", self.output, self.entries, self.work, False)["independent_edit"]
+        self.entries[0]["entry"] = "unknown"
+        self.assertFalse(independent())
+        self.entries[0]["entry"] = "daemon"
+        self.work += self.work
+        self.assertFalse(independent())
+
     def test_rejects_noop_work_wrong_target_and_broken_build(self):
         for step, status in [("noop", 0), ("edit", 0), ("clean", 101)]:
             self.output.returncode = status

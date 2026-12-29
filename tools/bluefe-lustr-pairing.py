@@ -17,7 +17,7 @@ def run(argv, cwd=None, env=None):
 
 
 def git(root, *args):
-    result = run(['git', '-C', root, *args])
+    result = run(['git', '-C', root, '--no-replace-objects', *args])
     if result.returncode:
         raise ValueError(result.stderr.strip())
     return result.stdout.strip()
@@ -47,18 +47,188 @@ REQUIRED_COMPONENTS = {
 }
 
 
-def read_receipt(source, toolchain, sdk, revision):
+ROOT = Path(__file__).resolve().parents[1]
+SOLVER = ROOT / 'docs/bluefe/measurements/2026-12-26-solver-isolation'
+METADATA = Path('docs/compiler-set/evidence/metadata-sdk-receipt-20261120')
+PROTECTED = ('compiler', 'library', 'src/bootstrap', 'src/tools/bump-stage0', 'src/stage0')
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def read_json(path):
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise ValueError('duplicate JSON field')
+        return data
+
+    data = json.loads(path.read_text(), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError('expected a JSON object')
+    return data
+
+
+def bluefe_source(runner):
+    pin = ROOT / 'upstream/rust.pin'
+    revision = bluefe_revision(pin)
+    scopes = {}
+    for line in pin.read_text().splitlines():
+        key, _, value = line.partition('=')
+        key = key.strip()
+        if key in scopes:
+            raise ValueError('ambiguous protected Rust pin')
+        scopes[key] = tomllib.loads('value = ' + value)['value']
+    if (scopes.pop('repository', None) != 'https://github.com/rust-lang/rust'
+            or any(not re.fullmatch('[0-9a-f]{40}', v) for v in scopes.values())
+            or set(scopes) != {*PROTECTED, 'revision', 'root_tree'}):
+        raise ValueError('invalid protected Rust pin')
+    actual = git(ROOT, 'rev-parse', *('HEAD:' + name for name in PROTECTED)).splitlines()
+    if (actual != [scopes[name] for name in PROTECTED]
+            or git(ROOT, '-c', 'core.filemode=true', 'status', '--porcelain', '--untracked-files=all',
+                   '--ignore-submodules=none', '--', *PROTECTED, 'upstream/rust.pin', 'tools/solver-isolation',
+                   str(SOLVER.relative_to(ROOT)))):
+        raise ValueError('protected source or provenance pin differs from blueFe HEAD')
+    return dict(bluefe_commit=git(ROOT, 'rev-parse', 'HEAD'), bluefe_tree=git(ROOT, 'rev-parse', 'HEAD^{tree}'),
+                bluefe_dirty=bool(git(ROOT, 'status', '--porcelain', '--untracked-files=all')),
+                bluefe_rust_source=revision, bluefe_rust_pin_sha256=digest(pin),
+                bluefe_protected={k: scopes[k] for k in PROTECTED}, bluefe_upstream_tree=scopes['root_tree'],
+                pairing_script_sha256=digest(Path(__file__)), runner_sha256=digest(Path(runner)))
+
+
+def solver_snapshot(revision, rustc, cargo):
+    snapshot = read_json(SOLVER / 'isolation.json')
+    lock = digest(ROOT / 'tools/solver-isolation/Cargo.lock')
+    if (snapshot['schema'] != 'bluefe-solver-isolation-v1' or snapshot['dependency_isolation'] is not True
+            or (revision, rustc, cargo, lock) != tuple(snapshot[k] for k in
+                ('rust_source', 'rustc_sha256', 'cargo_sha256', 'lock_sha256'))):
+        raise ValueError('solver donor, SDK or lock differs from the reviewed isolation snapshot')
+    return dict(rust_source=revision, donor_compiler_tree=snapshot['donor_compiler_tree'],
+                lock_sha256=lock, graph_sha256=digest(SOLVER / 'graph.json'),
+                isolation_sha256=digest(SOLVER / 'isolation.json'))
+
+
+def check_sdk_version(sdk, revision, metadata=None):
+    version = run([sdk / 'bin/rustc', '-vV'], env=cargo_environment(sdk, sdk, native=False))
+    lines = version.stdout.splitlines()
+
+    def field(name):
+        return [line.partition(':')[2].strip() for line in lines if line.startswith(name + ':')]
+
+    if (version.returncode or field('commit-hash') != [revision]
+            or metadata and (lines[0] != 'rustc ' + metadata['cfg_version']
+                             or field('host') != [metadata['target']])):
+        raise ValueError('Rust SDK version disagrees with pin')
+
+
+def checked_files(root, files):
+    observed = {}
+    for item in files:
+        name = item['path']
+        path = root / name
+        if (name in observed or path.stat().st_size != item['size'] or digest(path) != item['sha256']):
+            raise ValueError('metadata dependency mismatch for ' + name)
+        observed[name] = item['sha256']
+    return observed
+
+
+def metadata_identity(revision, *, source=None, sdk=None, toolchain=None):
+    pin = tomllib.loads((ROOT / 'upstream/metadata-sdk.pin').read_text())
+    if pin['rust_revision'] != revision:
+        raise ValueError('wrong Rust revision for the metadata SDK')
+    files = {'sdk-receipt.json': METADATA / 'receipt.json', 'standard-sdk-receipt.json': METADATA / 'standard-receipt.json',
+             'artifact-tools.json': Path('upstream/metadata-artifact-tools.json')}
+    if source and digest(source / 'upstream/bluefe-core.pin') != pin['source_pin_sha256']:
+        raise ValueError('Lustr source pin differs from metadata SDK')
+    receipts = {}
+    for name, path in files.items():
+        if source and digest(source / path) != pin['receipts'][name]:
+            raise ValueError('Lustr metadata receipt differs from blueFe pin')
+        if toolchain:
+            path = toolchain / 'lib/lustr-metadata' / name
+            if digest(path) != pin['receipts'][name]:
+                raise ValueError('installed metadata receipt differs from blueFe pin')
+        else:
+            path = source / path
+        row = json.loads(path.read_text())
+        fields = ['rust_revision', 'target']
+        if name != 'artifact-tools.json':
+            fields.extend(['metadata_version', 'cfg_version'])
+        if any(row[field] != pin[field] for field in fields):
+            raise ValueError('mismatched metadata version, target or SDK')
+        receipts[name] = row
+    core = receipts['sdk-receipt.json']
+    standard = receipts['standard-sdk-receipt.json']
+    tools = receipts['artifact-tools.json']
+    if (core['source_pin_sha256'] != pin['source_pin_sha256']
+            or core['original_source_contract']['revision'] != revision):
+        raise ValueError('metadata source does not match the selected Rust revision')
+
+    def artifacts(receipt):
+        return [dep[key] for dep in receipt['dependencies'] for key in ('artifact', 'link_artifact')]
+
+    shared = tools['tools'] + tools['allowed_sdk_libraries']
+    expected = artifacts(core) + shared
+    solver = read_json(SOLVER / 'isolation.json')
+    rustc = core['sdk_tools']['rustc']['sha256']
+    cargo = solver['cargo_sha256']
+    snapshot = solver_snapshot(revision, rustc, cargo)
+    pin['sdk_sha256'] = {key: value['sha256'] for key, value in core['sdk_tools'].items()}
+    pin['sdk_sha256']['cargo'] = cargo
+    pin['sdk_checked'] = sdk is not None
+    pin['source_checked'] = source is not None
+    if sdk:
+        if digest(sdk / 'bin/cargo') != cargo:
+            raise ValueError('Cargo differs from the reviewed SDK')
+        checked_files(sdk, list(core['sdk_tools'].values()) + tools['tools'] + artifacts(standard))
+        check_sdk_version(sdk, revision, pin)
+    if toolchain:
+        if digest(toolchain / 'bin/cargo') != cargo:
+            raise ValueError('installed Cargo differs from the reviewed SDK')
+        closure = toolchain / 'lib/lustr-metadata/installed-closure.json'
+        installed = read_json(closure)
+        if (installed['schema'] != 'lustr-metadata-installed-closure-v1' or installed['files'] != expected
+                or digest(closure) != pin['installed_closure_sha256']):
+            raise ValueError('unexpected installed metadata dependency closure')
+        pin['installed_dependencies'] = checked_files(toolchain, expected)
+    return dict(metadata_sdk=pin, solver_snapshot=snapshot)
+
+
+def runtime_identity(toolchain, components, metadata):
+    library = toolchain / 'lib'
+    if (library / 'lustr-native.id').read_text().strip() != components['lib/liblustr_native_core.so']:
+        raise ValueError('native library selection differs from installed bytes')
+    expected = ['lustr-native-selection-toolchain-v2', 'source=' + metadata['rust_revision'],
+                'host=' + metadata['target'], components['bin/cargo'] + '  bin/cargo',
+                components['bin/lustr'] + '  bin/lustr', components['bin/lustr'] + '  bin/rustc']
+    if (library / 'lustr-selection-tools.txt').read_text().splitlines() != expected:
+        raise ValueError('stale compiler selection manifest')
+    identities = {name: digest(library / name) for name in
+                  ('lustr-native.id', 'lustr-selection-tools.txt', 'liblustr_test_runtime.a')}
+    for name in ('lust/library', 'tcc', 'lust/tcc'):
+        directory = (library / name).resolve(strict=True)
+        contents = {str(p.relative_to(directory)): digest(p) for p in directory.rglob('*') if p.is_file()}
+        if not contents:
+            raise ValueError('empty compiler runtime inventory')
+        identities[name] = fingerprint(contents)
+    return identities
+
+
+def lustr_tree(source, revision):
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('lustr revision must be a complete commit ID')
     if git(source, 'rev-parse', 'HEAD') != revision:
         raise ValueError('Lustr checkout does not match requested revision')
     if git(source, 'status', '--porcelain', '--untracked-files=all'):
         raise ValueError('Lustr checkout contains uncommitted files')
-    tree = git(source, 'rev-parse', 'HEAD^{tree}')
+    return git(source, 'rev-parse', 'HEAD^{tree}')
+
+
+def read_receipt(source, toolchain, sdk, revision, *, runner=None):
+    tree = lustr_tree(source, revision)
     pin = tomllib.loads((source / 'upstream/bluefe-core.pin').read_text())
-    receipt = json.loads((toolchain / 'lib/lustr-build.json').read_text())
-    if not isinstance(receipt, dict):
-        raise ValueError('installed build receipt is not an object')
+    receipt = read_json(toolchain / 'lib/lustr-build.json')
     if (receipt.get('schema'), receipt.get('source_commit'), receipt.get('source_tree'), receipt.get('rust_source')) != ('lustr-build-v1', revision, tree, pin['source']):
         raise ValueError('installed build receipt does not match source and Rust SDK')
     files = receipt.get('sha256')
@@ -72,7 +242,8 @@ def read_receipt(source, toolchain, sdk, revision):
     if not isinstance(files, dict) or not required.issubset(files):
         raise ValueError('installed build receipt lacks required compiler files')
     if not driver and (HOST_COMPILER in files or os.path.lexists(toolchain / HOST_COMPILER)
-                       or os.path.lexists(toolchain / 'lib' / pin['driver_file'])):
+                       or os.path.lexists(toolchain / 'lib' / pin['driver_file'])
+                       or any((toolchain / 'lib').glob('librustc_driver*.so'))):
         raise ValueError('native-only installation includes a Rust driver component')
     if not (toolchain / 'bin/rustc').samefile(toolchain / 'bin/lustr'):
         raise ValueError('Cargo compiler entry does not resolve to installed Lustr')
@@ -94,11 +265,16 @@ def read_receipt(source, toolchain, sdk, revision):
         raise ValueError('Rust SDK files differ from Lustr pin')
     if installed['bin/cargo'] != sdk_digests['cargo']:
         raise ValueError('installed Cargo differs from pinned SDK')
-    version = run([sdk / 'bin/rustc', '-vV'])
-    if version.returncode or ('commit-hash: ' + pin['source']) not in version.stdout.splitlines():
-        raise ValueError('Rust SDK version disagrees with pin')
-    return dict(source_commit=revision, source_tree=tree, rust_source=pin['source'],
-                installed_sha256=installed, sdk_sha256=sdk_digests, rust_driver_installed=driver)
+    identity = dict(source_commit=revision, source_tree=tree, rust_source=pin['source'],
+                    installed_sha256=installed, sdk_sha256=sdk_digests, rust_driver_installed=driver,
+                    build_receipt_sha256=digest(toolchain / 'lib/lustr-build.json'))
+    if runner:
+        identity.update(bluefe_source(runner))
+        identity.update(metadata_identity(pin['source'], source=source, sdk=sdk, toolchain=toolchain))
+        identity['runtime_sha256'] = runtime_identity(toolchain, installed, identity['metadata_sdk'])
+    else:
+        check_sdk_version(sdk, pin['source'])
+    return identity
 
 
 def source(value):
@@ -129,6 +305,21 @@ def cargo_environment(toolchain, root, *, native=True):
     return env
 
 
+def library_inputs(messages):
+    libraries = []
+    for message in messages:
+        if message.get('reason') != 'compiler-artifact' or message['target'].get('kind') not in (['lib'], ['rlib']):
+            continue
+        files = [Path(f) for f in message['filenames']]
+        if not files:
+            raise ValueError('missing Cargo library output')
+        libraries.append(dict(crate=message['target']['name'], manifest_sha256=digest(Path(message['manifest_path'])),
+                              root_sha256=digest(Path(message['target']['src_path'])),
+                              features=sorted(message['features']), profile_sha256=fingerprint(message['profile']),
+                              outputs=sorted((p.suffix, digest(p)) for p in files)))
+    return libraries
+
+
 def cargo_request(cargo, args, work, env, *, jobs=2):
     trace = Path(env.get('LUSTR_TRACE_PATH', work / 'entry.jsonl'))
     work_trace = Path(env.get('LUSTR_WORK_PATH', work / 'work.jsonl'))
@@ -141,7 +332,7 @@ def cargo_request(cargo, args, work, env, *, jobs=2):
     messages = [json.loads(line) for line in request.stdout.splitlines() if line.startswith('{')]
     errors = [m['message'] for m in messages if m.get('reason') == 'compiler-message'
               and m['message'].get('level') == 'error']
-    record = dict(status=request.returncode, elapsed_ns=elapsed,
+    record = dict(status=request.returncode, elapsed_ns=elapsed, libraries=library_inputs(messages),
                   built=[m['target']['name'] for m in messages if m.get('reason') == 'compiler-artifact' and not m['fresh']],
                   error_codes=[(e.get('code') or {}).get('code') for e in errors],
                   entries=[json.loads(line) for line in trace.read_text().splitlines()],
@@ -601,6 +792,7 @@ def record_edits(toolchain, sdk, output, rounds):
         for operation in ('check', 'build'):
             with tempfile.TemporaryDirectory(prefix='bluefe-edits-') as tmp:
                 workspaces = {}
+                providers = {}
                 totals = {'native': [], 'sdk': []}
                 for lane, kit in [('native', toolchain), ('sdk', sdk)]:
                     root = Path(tmp) / lane
@@ -622,6 +814,9 @@ def record_edits(toolchain, sdk, output, rounds):
                             if (request.returncode or row['built'] != built or artifacts != ['replies', 'decode']
                                     or provider.read_text() != RECORD or client.read_text() != text):
                                 raise ValueError('unexpected source or artifact reuse in record timing')
+                            if (len(row['libraries']) != 1
+                                    or providers.setdefault(lane, row['libraries']) != row['libraries']):
+                                raise ValueError('timed edit changed the provider artifacts')
                             if lane == 'native' and not native_work(row, built, operation, False):
                                 raise ValueError('missing independent record timing work')
                             if lane == 'sdk' and (row['entries'] or row['work']):
@@ -670,15 +865,17 @@ def main():
                   async_status='not_run', strict_mixed_build=False, independent_records=False,
                   independent_projection=False, independent_mixed=False, full_rust_coverage=False, performance_qualified=False)
     status = 1
-    failures = (ValueError, OSError, KeyError, subprocess.TimeoutExpired)
+    failures = (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired)
     try:
-        result.update(read_receipt(args.lustr_source.resolve(), toolchain, sdk, args.lustr_revision))
+        def inputs():
+            return read_receipt(args.lustr_source.resolve(), toolchain, sdk, args.lustr_revision, runner=__file__)
+
+        identity = inputs()
+        result.update(identity)
+        if args.require_independent and identity.get('bluefe_dirty'):
+            raise ValueError('independent pairing requires a clean blueFe checkout')
         if args.native_only and result['rust_driver_installed']:
             raise ValueError('--native-only requires a driver-free installation')
-        result['bluefe_commit'] = git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD')
-        result['bluefe_dirty'] = bool(git(Path(__file__).resolve().parents[1], 'status', '--porcelain', '--untracked-files=all'))
-        result['pairing_script_sha256'] = digest(Path(__file__).resolve())
-        result['bluefe_rust_source'] = bluefe_revision(Path(__file__).resolve().parents[1] / 'upstream/rust.pin')
         checks = [('projection', projection)]
         if args.native_only:
             checks.append(('library', native_library))
@@ -703,11 +900,18 @@ def main():
             passed = passed and result['independent_records']
         if args.record_edits and passed and result['independent_records']:
             result['record_edits'] = record_edits(toolchain, sdk, args.output, args.record_edits)
-            if read_receipt(args.lustr_source.resolve(), toolchain, sdk, args.lustr_revision)['installed_sha256'] != result['installed_sha256']:
-                raise ValueError('installed package changed during measurements')
+        if inputs() != identity:
+            raise ValueError('compiler, SDK or source changed during pairing')
+        result['inputs_sha256'] = fingerprint(identity)
+        result['records_sha256'] = {p.name: digest(p) for p in args.output.glob('*.jsonl')}
+        if (args.output / 'strict.json').exists():
+            result['records_sha256']['strict.json'] = digest(args.output / 'strict.json')
         status = int(not passed or (args.require_independent and not result['independent_mixed']))
     except failures as error:
         result['error'] = str(error)
+        for field in result:
+            if field.startswith('independent_') or field in ('compatibility', 'strict_mixed_build'):
+                result[field] = False
     (args.output / 'pairing.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, sort_keys=True))
     return status
