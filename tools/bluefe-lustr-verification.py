@@ -179,16 +179,30 @@ def validate_transfers(row, library):
             or not isinstance(moves, list) or not moves or type(row.get('functions')) is not int
             or len(moves) > row['functions']):
         raise ValueError('invalid generic transfer scope')
-    names = set()
+    names, owners = set(), set()
     for t in moves:
         if (not isinstance(t, dict) or set(t) != {'name', 'inputs', 'moves'}
-                or not isinstance(t['name'], str) or not re.fullmatch('[a-z_][a-z_0-9]*', t['name'])
+                or not isinstance(t['name'], str)
+                or not re.fullmatch('(?:[a-z_][a-z_0-9]*::)?[a-z_][a-z_0-9]*', t['name'])
                 or t['name'] in names or type(t['inputs']) is not int or not 1 <= t['inputs'] <= 64
                 or not isinstance(t['moves'], list) or len(t['moves']) != t['inputs']
                 or any(type(slot) is not int for slot in t['moves'])
                 or sorted(t['moves']) != list(range(t['inputs']))):
             raise ValueError('invalid generic transfer witness')
         names.add(t['name'])
+        if '::' in t['name']:
+            owners.add(t['name'].split('::', 1)[0])
+    if owners:
+        # Raw records carry compiler snapshots. In the durable form each
+        # snapshot has already been matched to a file in Cargo's depfile.
+        if 'module_sources' in row:
+            modules = row['module_sources']
+            if not isinstance(modules, list) or len(owners) > len(modules):
+                raise ValueError('missing transfer module sources')
+        elif (type(row.get('source_files')) is not int or len(owners) >= row['source_files']
+              or not isinstance(row.get('module_sources_sha256'), str)
+              or not re.fullmatch('[0-9a-f]{64}', row['module_sources_sha256'])):
+            raise ValueError('missing transfer module bindings')
 
 
 def workspace_contract(phases):
@@ -603,6 +617,8 @@ def workspace_sources(target_dir, workspace, messages):
 
 def bind_module_sources(proof, files, workspace):
     """Check the compiler snapshots against the independently read Cargo depfile."""
+    if 'module_sources_sha256' in proof:
+        raise ValueError('unexpected prebound module inventory')
     modules = proof.pop('module_sources', [])
     if not isinstance(modules, list) or len(modules) != len(files) - 1:
         raise ValueError('module inventory differs from the selected source')
@@ -720,6 +736,15 @@ def generation_members(payload):
                 or any(check[key][field] != build[key][field] for field in
                        ('crate', 'root_source_sha256', 'inputs_sha256', 'source_files', 'dependency_targets'))):
             raise ValueError('inconsistent generation target')
+        for entry in (check[key], build[key]):
+            files = entry['source_files']
+            if (type(files) is not int or files < 1 or 'module_sources' in entry
+                    or (files > 1) != ('module_sources_sha256' in entry)
+                    or (files > 1 and (not isinstance(entry['module_sources_sha256'], str)
+                        or not re.fullmatch('[0-9a-f]{64}', entry['module_sources_sha256'])))):
+                raise ValueError('invalid generation module inventory')
+        if check[key].get('module_sources_sha256') != build[key].get('module_sources_sha256'):
+            raise ValueError('generation module inventory changed between phases')
         dependencies[key] = set(direct)
     order = tuple(TopologicalSorter(dependencies).static_order())
     members = set()

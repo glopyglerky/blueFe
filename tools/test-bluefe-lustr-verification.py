@@ -413,6 +413,37 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 V.proof_outputs(dict(row, linear_transfers=items), 'check', True)
 
+    def test_transfer_identity_uses_the_defining_module_and_bound_sources(self):
+        report, _, _ = self.sample_generation()
+        row = report['phases']['check']['proofs'][0]
+        left = dict(name='storage::carry', inputs=1, moves=[0])
+        right = dict(left, name='compute::carry')
+        row.update(schema='lustr-purity-v2', scope=V.TRANSFER_SCOPE, functions=2, blocks=2,
+                   linear_transfers=[left, right])
+        with self.assertRaisesRegex(ValueError, 'module'):
+            V.proof_outputs(row, 'check', True)
+        row.update(source_files=3, module_sources_sha256='a' * 64)
+        V.proof_outputs(row, 'check', True)
+        for name in ('storage::carry', '::carry', 'data::inner::carry', 'storage::', '../carry'):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(dict(row, linear_transfers=[left, dict(right, name=name)]), 'check', True)
+        for changes in (dict(source_files=2), dict(module_sources=[]), dict(module_sources_sha256='!')):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(dict(row, **changes), 'check', True)
+        with self.assertRaisesRegex(ValueError, 'prebound'):
+            V.bind_module_sources(row, [('src/lib.rs', 'a' * 64)], self.root)
+
+    def test_durable_generation_rejects_inconsistent_module_snapshots(self):
+        report, _, _ = self.sample_generation()
+        for op in ('check', 'build'):
+            report['phases'][op]['proofs'][0].update(source_files=2, module_sources_sha256='a' * 64)
+        V.generation_members(V.admission_payload(report))
+        entry = report['phases']['build']['proofs'][0]
+        for digest in (None, 'b' * 64, 'a' * 63):
+            entry['module_sources_sha256'] = digest
+            with self.assertRaisesRegex(ValueError, 'module'):
+                V.generation_members(V.admission_payload(report))
+
     def test_generation_requires_replay_and_independent_files(self):
         report, artifacts, store = self.sample_generation()
         identity = V.admission_digest(report)
