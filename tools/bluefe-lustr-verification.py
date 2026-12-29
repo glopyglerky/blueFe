@@ -533,6 +533,28 @@ def workspace_sources(target_dir, workspace, messages):
     return snapshots
 
 
+def bind_module_sources(proof, files, workspace):
+    """Check the compiler snapshots against the independently read Cargo depfile."""
+    modules = proof.pop('module_sources', [])
+    if not isinstance(modules, list) or len(modules) != len(files) - 1:
+        raise ValueError('module inventory differs from the selected source')
+    # Never open paths supplied by a proof log. Only compare them with files
+    # already joined to a Cargo output. Strip names before exporting evidence.
+    previous = 0
+    bound = []
+    for module, (name, digest) in zip(modules, files[1:], strict=True):
+        if (not isinstance(module, dict) or set(module) != {'file', 'path', 'sha256'}
+                or type(module['file']) is not int or module['file'] <= previous
+                or not isinstance(module['path'], str) or not module['path']
+                or os.path.relpath(workspace / module['path'], workspace) != name
+                or module['sha256'] != digest):
+            raise ValueError('module proof does not match the selected source')
+        previous = module['file']
+        bound.append((previous, name, digest))
+    if bound:
+        proof['module_sources_sha256'] = PAIR.fingerprint(bound)
+
+
 def align_workspace_artifacts(messages, proofs):
     artifacts = {}
     for message in messages:
@@ -700,6 +722,7 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
             sources = current
             # Do not export local paths or environment values in the report.
             for proof, (files, environment, features) in zip(proofs, observed.values(), strict=True):
+                bind_module_sources(proof, files, workspace)
                 proof['source_files'] = len(files)
                 proof['inputs_sha256'] = hashlib.sha256(json.dumps(
                     [files, environment, features], separators=(',', ':')).encode()).hexdigest()

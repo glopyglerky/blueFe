@@ -432,6 +432,29 @@ class VerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Lustr source differs'):
                     V.compiler_identity(self.root, source=self.root, revision=revision)
 
+    def test_module_records_must_match_order_paths_and_actual_source_bytes(self):
+        root = [('crate/lib.rs', 'c' * 64)]
+        files = root + [('crate/child file.rs', 'a' * 64), ('crate/nested.rs', 'b' * 64)]
+        child = dict(file=1, path=str(self.root / files[1][0]), sha256=files[1][1])
+        nested = dict(file=3, path=files[2][0], sha256=files[2][1])
+        proof = dict(module_sources=[child, nested])
+        V.bind_module_sources(proof, files, self.root)
+        self.assertEqual(set(proof), {'module_sources_sha256'})
+        equivalent = dict(module_sources=[dict(child, path=files[1][0]), nested])
+        V.bind_module_sources(equivalent, files, self.root)
+        self.assertEqual(proof, equivalent)
+        for records in [None, [], [child], [nested, child], [child, child], [child, nested, nested],
+                        [dict(child, file=True), nested], [child, dict(nested, file=1)],
+                        [dict(child, path=files[2][0]), nested], [dict(child, sha256='f' * 64), nested],
+                        [dict(child, extra='stale'), nested]]:
+            with self.subTest(records=records), self.assertRaisesRegex(ValueError, 'selected source'):
+                V.bind_module_sources(dict(module_sources=records), files, self.root)
+        with self.assertRaisesRegex(ValueError, 'selected source'):
+            V.bind_module_sources({}, files, self.root)
+        with self.assertRaisesRegex(ValueError, 'selected source'):
+            V.bind_module_sources(dict(module_sources=[child]), root, self.root)
+        V.bind_module_sources({}, root, self.root)
+
     def test_source_inventory_checks_all_rules_and_tracks_expansion_inputs(self):
         target = self.root / 'target'
         target.mkdir()
@@ -564,6 +587,8 @@ class VerificationTests(unittest.TestCase):
         phases = json.loads(report)['phases']
         checked, built = [phases[op]['proofs'][0] for op in ('check', 'build')]
         self.assertEqual(checked['source_files'], 2)
+        self.assertRegex(checked['module_sources_sha256'], '^[0-9a-f]{64}$')
+        self.assertEqual(checked['module_sources_sha256'], built['module_sources_sha256'])
         self.assertEqual(checked['inputs_sha256'], built['inputs_sha256'])
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
