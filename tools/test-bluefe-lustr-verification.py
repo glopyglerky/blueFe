@@ -201,6 +201,51 @@ class VerificationTests(unittest.TestCase):
                                      ('relay', 'relay', ('lib',)): {'gate'},
                                      ('gate', 'gate', ('lib',)): set()})
 
+    def test_archive_pair_hashes_one_open_hardlink_and_validates_copies(self):
+        archive = self.root / 'libbudget.rlib'
+        archive.write_bytes(b'archive')
+        dep = self.root / 'deps' / 'libbudget-1.rlib'
+        dep.parent.mkdir()
+        os.link(archive, dep)
+        meta = dep.with_suffix('.rmeta')
+        meta.write_bytes(b'metadata')
+        expected = [V.PAIR.digest(path) for path in (archive, meta)]
+        digest = V.hashlib.file_digest
+        with patch.object(V.hashlib, 'file_digest', wraps=digest) as calls:
+            V.verify_archive_pair([archive], 'budget', expected)
+            self.assertEqual(calls.call_count, 2)
+        dep.unlink()
+        dep.write_bytes(archive.read_bytes())
+        with patch.object(V.hashlib, 'file_digest', wraps=digest) as calls:
+            V.verify_archive_pair([archive], 'budget', expected)
+            self.assertEqual(calls.call_count, 3)
+        dep.write_bytes(b'incorrect')
+        with self.assertRaisesRegex(ValueError, 'metadata pair'):
+            V.verify_archive_pair([archive], 'budget', expected)
+        dep.write_bytes(archive.read_bytes())
+        meta.write_bytes(b'old')
+        with self.assertRaisesRegex(ValueError, 'metadata pair'):
+            V.verify_archive_pair([archive], 'budget', expected)
+
+    def test_archive_pair_rejects_replacement_during_validation(self):
+        archive = self.root / 'libbudget.rlib'
+        meta = archive.with_suffix('.rmeta')
+        archive.write_bytes(b'archive')
+        meta.write_bytes(b'metadata')
+        expected = [V.PAIR.digest(path) for path in (archive, meta)]
+        digest = V.PAIR.digest
+        for changed in (archive, meta):
+            def replace(path):
+                value = digest(path)
+                temp = self.root / 'replacement'
+                temp.write_bytes(changed.read_bytes())
+                temp.replace(changed)
+                return value
+            with patch.object(V.PAIR, 'digest', side_effect=replace):
+                with self.assertRaisesRegex(ValueError, 'changed during validation'):
+                    V.verify_archive_pair([archive, meta], 'budget', expected)
+            V.verify_archive_pair([archive, meta], 'budget', expected)
+
     def test_workspace_graph_joins_edges_to_prior_outputs(self):
         src = self.root / 'src.rs'
         src.write_text('fn main() {}')

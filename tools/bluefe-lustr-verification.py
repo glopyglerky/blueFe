@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from itertools import chain
 from pathlib import Path
 import re
 import tempfile
@@ -367,6 +368,46 @@ def workspace_inventory(metadata):
     return required
 
 
+def verify_archive_pair(files, name, outputs):
+    """Check Cargo's link and its compiler sidecar within one observation."""
+    archives = [f for f in files if f.suffix == '.rlib']
+    metadata = [f for f in files if f.suffix == '.rmeta']
+    if len(archives) != 1 or len(metadata) > 1 or len(files) != 1 + len(metadata):
+        raise ValueError('missing or changed workspace archive')
+
+    def generation(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    archive = archives[0]
+    # Pin the inode while checking Cargo's other names. Reuse the digest
+    # only for this same open file, never across targets or requests.
+    with archive.open('rb') as stream:
+        original = generation(os.fstat(stream.fileno()))
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != outputs[0]:
+            raise ValueError('missing or changed workspace archive')
+        supplied = generation(metadata[0].stat()) if metadata else None
+        if metadata and PAIR.digest(metadata[0]) != outputs[1]:
+            raise ValueError('missing or changed workspace archive')
+        candidates = (archive.parent / 'deps').glob(f'lib{name}-*.rlib')
+        for path in chain((archive,), candidates):
+            sidecar = path.with_suffix('.rmeta')
+            if not sidecar.is_file():
+                continue
+            candidate = generation(path.stat())
+            if candidate != original and PAIR.digest(path) != outputs[0]:
+                continue
+            side = generation(sidecar.stat())
+            if sidecar not in metadata and PAIR.digest(sidecar) != outputs[1]:
+                continue
+            if (generation(os.fstat(stream.fileno())) != original
+                    or generation(archive.stat()) != original or generation(path.stat()) != candidate
+                    or generation(sidecar.stat()) != side
+                    or (metadata and generation(metadata[0].stat()) != supplied)):
+                raise ValueError('workspace archive changed during validation')
+            return
+    raise ValueError('no verified archive and metadata pair')
+
+
 def verify_workspace_graph(operation, messages, proofs, required):
     artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
     if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
@@ -411,20 +452,7 @@ def verify_workspace_graph(operation, messages, proofs, required):
                 raise ValueError('unexpected compilation target')
         files = [Path(f) for f in message['filenames']]
         if library and operation == 'build':
-            archives = [f for f in files if f.suffix == '.rlib']
-            metadata = [f for f in files if f.suffix == '.rmeta']
-            if (len(metadata) > 1 or len(files) != 1 + len(metadata)
-                    or (metadata and PAIR.digest(metadata[0]) != outputs[1])
-                    or len(archives) != 1 or PAIR.digest(archives[0]) != outputs[0]):
-                raise ValueError('missing or changed workspace archive')
-            archive = archives[0]
-            # Cargo exposes a hardlink at the target root for a workspace
-            # package. The raw metadata stays beside the hashed archive.
-            candidates = [archive] + list(
-                (archive.parent / 'deps').glob(f'lib{name}-*.rlib'))
-            if not any(PAIR.digest(a) == outputs[0] and a.with_suffix('.rmeta').is_file()
-                       and PAIR.digest(a.with_suffix('.rmeta')) == outputs[1] for a in candidates):
-                raise ValueError('no verified archive and metadata pair')
+            verify_archive_pair(files, name, outputs)
             bind(outputs[1], None)
             bind(outputs[1], outputs[0])
             bind(outputs[0], outputs[0])

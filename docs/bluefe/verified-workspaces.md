@@ -80,6 +80,10 @@ a nonreproducible artifact or an older report requires fresh qualification.
    each root source digest and output digest. Check every recorded dependency
    against already proved metadata and the paired link archive, if present.
    Require all selected member targets and both phases before issuing the report.
+   During each library check, keep the archive open while locating the
+   matching metadata. Cargo's hardlink can reuse that file's digest within
+   this one check. Hash separate copies independently and reject a change
+   to either file during validation. No file identity authorizes a later run.
 5. Match each Cargo artifact to its compiler dependency file by file identity.
    Compare every declared source and expansion input, tracked environment
    reads and selected features across phases. Editing a child module can
