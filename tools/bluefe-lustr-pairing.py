@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import time
@@ -87,7 +88,8 @@ def bluefe_source(runner):
     actual = git(ROOT, 'rev-parse', *('HEAD:' + name for name in PROTECTED)).splitlines()
     if (actual != [scopes[name] for name in PROTECTED]
             or git(ROOT, '-c', 'core.filemode=true', 'status', '--porcelain', '--untracked-files=all',
-                   '--ignore-submodules=none', '--', *PROTECTED, 'upstream/rust.pin', 'tools/solver-isolation',
+                   '--ignore-submodules=none', '--', *PROTECTED, 'upstream/rust.pin',
+                   'upstream/metadata-sdk.pin', 'tools/solver-isolation',
                    str(SOLVER.relative_to(ROOT)))):
         raise ValueError('protected source or provenance pin differs from blueFe HEAD')
     return dict(bluefe_commit=git(ROOT, 'rev-parse', 'HEAD'), bluefe_tree=git(ROOT, 'rev-parse', 'HEAD^{tree}'),
@@ -206,6 +208,22 @@ def runtime_identity(toolchain, components, metadata):
         raise ValueError('stale compiler selection manifest')
     identities = {name: digest(library / name) for name in
                   ('lustr-native.id', 'lustr-selection-tools.txt', 'liblustr_test_runtime.a')}
+    runtime = library / 'lustr-cargo-runtime'
+    objects = set(runtime.glob('*.o'))
+    if not objects or set(runtime.iterdir()) != objects | {obj.with_suffix('.receipt') for obj in objects}:
+        raise ValueError('incomplete Cargo runtime object inventory')
+    for obj in objects:
+        receipt = obj.with_suffix('.receipt')
+        hashes = receipt.read_text().splitlines()
+        if len(hashes) != 2 or hashes[0] != digest(obj) or not re.fullmatch('[0-9a-f]{64}', hashes[1]):
+            raise ValueError('Cargo runtime receipt differs from installed object')
+        identities[str(obj.relative_to(library))] = hashes[0]
+        identities[str(receipt.relative_to(library))] = digest(receipt)
+    search = str(toolchain / 'bin') + os.pathsep + os.environ['PATH']
+    for name in ('cc', 'c++', 'clang', 'clang++', 'ld', 'ld.lld', 'ar'):
+        path = shutil.which(name, path=search)
+        if path:
+            identities['host/' + name] = digest(Path(path))
     for name in ('lust/library', 'tcc', 'lust/tcc'):
         directory = (library / name).resolve(strict=True)
         contents = {str(p.relative_to(directory)): digest(p) for p in directory.rglob('*') if p.is_file()}

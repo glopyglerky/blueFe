@@ -37,7 +37,10 @@ python3 tools/bluefe-lustr-verification.py \
 Replay starts a new worker, cache and target directory and repeats the
 proof and output checks. The v2 report binds both phases to the same build
 receipt, installed component digests, runtime trees, metadata SDK, blueFe
-source and runner. Each target binds its package version, selected source,
+source and runner. Runtime inputs include installed Cargo objects and their
+matching receipts, the Lust library, TinyCC and the available host C compiler,
+linker and archiver executables. Host system libraries remain trusted.
+Each target binds its package version, selected source,
 profile, direct dependencies and actual outputs. The report also binds
 Cargo's compilation fingerprints, flags and host target. Its
 `admission_sha256` covers these fields and the complete proof records.

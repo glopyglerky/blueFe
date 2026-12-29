@@ -165,6 +165,37 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'metadata dependency'):
             P.checked_files(self.sdk, [item])
 
+    def test_runtime_identity_requires_paired_objects_and_receipts(self):
+        lib = self.tc / 'lib'
+        hashes = self.receipt['sha256']
+        (lib / 'lustr-native.id').write_text(hashes['lib/liblustr_native_core.so'])
+        (lib / 'lustr-selection-tools.txt').write_text('\n'.join([
+            'lustr-native-selection-toolchain-v2', 'source=' + self.rust, 'host=target',
+            hashes['bin/cargo'] + '  bin/cargo', hashes['bin/lustr'] + '  bin/lustr',
+            hashes['bin/lustr'] + '  bin/rustc']))
+        (lib / 'liblustr_test_runtime.a').touch()
+        for name in ('lust/library', 'tcc', 'lust/tcc'):
+            (lib / name).mkdir(parents=True)
+            (lib / name / 'input').touch()
+        runtime = lib / 'lustr-cargo-runtime'
+        runtime.mkdir()
+        obj = runtime / 'unit-test.o'
+        obj.write_bytes(b'object')
+        receipt = obj.with_suffix('.receipt')
+        def identity():
+            return P.runtime_identity(self.tc, hashes, dict(rust_revision=self.rust, target='target'))
+
+        receipt.write_text(P.digest(obj) + '\n' + '1' * 64 + '\n')
+        expected = identity()
+        obj.write_bytes(b'edited')
+        with self.assertRaises(ValueError):
+            identity()
+        receipt.write_text(P.digest(obj) + '\n' + '2' * 64 + '\n')
+        self.assertNotEqual(expected, identity())
+        obj.unlink()
+        with self.assertRaises(ValueError):
+            identity()
+
     def test_pairing_rechecks_inputs_even_without_timing(self):
         output = self.root / 'report'
         args = ['pairing', '--lustr-source', str(self.source), '--lustr-revision', self.rev,
