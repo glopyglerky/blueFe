@@ -1,4 +1,6 @@
 import argparse
+import errno
+import stat
 import hashlib
 import importlib.util
 import json
@@ -404,11 +406,11 @@ def verify_archive_pair(files, name, outputs):
                     or generation(sidecar.stat()) != side
                     or (metadata and generation(metadata[0].stat()) != supplied)):
                 raise ValueError('workspace archive changed during validation')
-            return
+            return archive, sidecar
     raise ValueError('no verified archive and metadata pair')
 
 
-def verify_workspace_graph(operation, messages, proofs, required):
+def verify_workspace_graph(operation, messages, proofs, required, *, capture=None):
     artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
     if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
         raise ValueError('each workspace artifact must have a fresh proof')
@@ -452,7 +454,7 @@ def verify_workspace_graph(operation, messages, proofs, required):
                 raise ValueError('unexpected compilation target')
         files = [Path(f) for f in message['filenames']]
         if library and operation == 'build':
-            verify_archive_pair(files, name, outputs)
+            files = verify_archive_pair(files, name, outputs)
             bind(outputs[1], None)
             bind(outputs[1], outputs[0])
             bind(outputs[0], outputs[0])
@@ -463,6 +465,9 @@ def verify_workspace_graph(operation, messages, proofs, required):
                 bind(outputs[0], None)
         if library:
             ancestors[message['package_id']] = allowed
+        if capture is not None:
+            for digest, path in zip(outputs, files, strict=True):
+                capture.setdefault(digest, path)
         reached[key] = row['root_source_sha256']
     if required.keys() != reached.keys():
         raise ValueError('some ordinary workspace targets were never verified')
@@ -614,7 +619,7 @@ def cargo_fingerprints(target, count):
     return PAIR.fingerprint(files)
 
 
-def admission_digest(summary):
+def admission_payload(summary):
     phases = {}
     for operation, phase in summary['phases'].items():
         if set(phase) != {'proofs', 'elapsed_ns'} or type(phase['elapsed_ns']) is not int or phase['elapsed_ns'] < 0:
@@ -626,16 +631,120 @@ def admission_digest(summary):
                 raise ValueError('invalid proof order or duplicate target')
             proofs[key] = proof
         phases[operation] = proofs
-    return PAIR.fingerprint(dict(summary, phases=phases))
+    return dict(summary, phases=phases)
 
 
-def publish_workspace(output, summary, prior):
-    identity = admission_digest(summary)
+def admission_digest(summary):
+    return PAIR.fingerprint(admission_payload(summary))
+
+
+def generation_members(payload):
+    """Derive the complete blob inventory from the replayed graph."""
+    if (payload['schema'] != 'bluefe-verified-workspace-v2' or payload['contract'] != 'scalar-ir-total-pure'
+            or payload['backend_verified'] is not False or payload['compiler']['bluefe_dirty'] is not False
+            or payload['compiler']['build']['rust_driver'] is not False
+            or set(payload['phases']) != {'check', 'build'}):
+        raise ValueError('unsupported generation contract')
+    targets = set(payload['phases']['check'])
+    if not targets or len(targets) != payload['graph_targets'] or targets != set(payload['phases']['build']):
+        raise ValueError('incomplete generation targets')
+    members = set()
+    for operation, phase in payload['phases'].items():
+        for key, proof in phase.items():
+            if key != proof['target_sha256'] or not set(proof['dependency_targets']).issubset(targets):
+                raise ValueError('inconsistent generation target')
+            members.update(proof_outputs(proof, operation, len(proof['artifact_sha256']) == 2))
+    return members
+
+
+def verify_generation(store, expected):
+    """Compare with a trusted replay pin. The store cannot provide its own authority."""
+    if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError('invalid trusted admission digest')
+    directory = store / expected
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise ValueError('invalid generation directory')
+    manifest = directory / 'admission.json'
+    if not stat.S_ISREG(manifest.lstat().st_mode):
+        raise ValueError('invalid generation manifest')
+    payload = PAIR.read_json(manifest)
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+    if (hashlib.sha256(canonical).hexdigest() != expected or manifest.read_bytes() != canonical):
+        raise ValueError('generation differs from the trusted admission')
+    members = generation_members(payload)
+    if {p.name for p in directory.iterdir()} != members | {manifest.name}:
+        raise ValueError('generation member inventory changed')
+    for digest in members:
+        blob = directory / digest
+        if not stat.S_ISREG(blob.lstat().st_mode) or PAIR.digest(blob) != digest:
+            raise ValueError('generation artifact changed')
+    return payload
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def retain_generation(store, payload, artifacts):
+    """Publish independent bytes under one directory rename on a trusted local filesystem."""
+    members = generation_members(payload)
+    if artifacts.keys() != members:
+        raise ValueError('replayed outputs differ from the generation inventory')
+    identity = PAIR.fingerprint(payload)
+    destination = store / identity
+    store.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(store.lstat().st_mode):
+        raise ValueError('invalid generation store')
+    sync_directory(store.parent)
+    if not os.path.lexists(destination):
+        with tempfile.TemporaryDirectory(prefix='.pending-', dir=store) as tmp:
+            stage = Path(tmp)
+            for digest in sorted(members):
+                with artifacts[digest].open('rb') as src, (stage / digest).open('xb') as out:
+                    # Cargo can mutate a hardlinked inode. Give the store
+                    # independent files and hash exactly the bytes copied.
+                    actual = hashlib.sha256()
+                    while chunk := src.read(256 * 1024):
+                        out.write(chunk)
+                        actual.update(chunk)
+                    if actual.hexdigest() != digest:
+                        raise ValueError('artifact changed before generation publication')
+                    out.flush()
+                    os.fchmod(out.fileno(), 0o400)
+                    os.fsync(out.fileno())
+            with (stage / 'admission.json').open('xb') as out:
+                out.write(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode())
+                out.flush()
+                os.fchmod(out.fileno(), 0o400)
+                os.fsync(out.fileno())
+            sync_directory(stage)
+            try:
+                os.rename(stage, destination)
+            except OSError as exc:
+                # Concurrent identical publishers converge on a complete
+                # generation. Never silently accept a damaged winner.
+                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+    sync_directory(store)
+    verify_generation(store, identity)
+
+
+def publish_workspace(output, summary, prior, *, store=None, artifacts=None):
+    payload = admission_payload(summary)
+    identity = PAIR.fingerprint(payload)
     if prior is not None:
         previous = PAIR.read_json(prior)
         if (previous.pop('admission_sha256', None) != identity or admission_digest(previous) != identity
                 or summary['compiler']['bluefe_dirty']):
             raise ValueError('workspace replay differs from the requested evidence')
+    if store is not None:
+        if prior is None or artifacts is None:
+            raise ValueError('a generation requires independent workspace replay')
+        retain_generation(store, payload, artifacts)
     # Publish exactly once. Failed writes leave no admission marker. Once
     # linked, retain the complete report even if directory sync fails.
     directory = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
@@ -654,7 +763,7 @@ def publish_workspace(output, summary, prior):
         os.close(directory)
 
 
-def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revision=None, admit=None):
+def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revision=None, admit=None, store=None):
     """Verify a trusted workspace in a new target directory without running it."""
     compiler = compiler_identity(toolchain, sdk, source, revision)
     manifest = manifest.resolve(strict=True)
@@ -689,6 +798,7 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
         sources = None
         phases = {}
         checked_artifacts = None
+        capture = {} if store is not None else None
         for operation in ('check', 'build'):
             log.write_text('')
             result, messages, record = PAIR.cargo_request(
@@ -708,7 +818,7 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
                 crates.sort()
             if not PAIR.native_work(work, crates, operation, False):
                 raise ValueError('workspace dispatch did not agree with the proof inventory')
-            roots = verify_workspace_graph(operation, messages, proofs, required)
+            roots = verify_workspace_graph(operation, messages, proofs, required, capture=capture)
             bind_targets(messages, proofs, required, targets)
             observed = workspace_sources(Path(env['CARGO_TARGET_DIR']), workspace, messages)
             if any(roots[key] != files[0][1] for key, (files, _, _) in observed.items()):
@@ -744,7 +854,7 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
                        manifests_sha256=hashlib.sha256(json.dumps(
                            manifest_inputs, separators=(',', ':')).encode()).hexdigest(),
                        phases=phases, backend_verified=False, tests_included=False)
-        publish_workspace(output, summary, admit)
+        publish_workspace(output, summary, admit, store=store, artifacts=capture)
 
 
 def main():
@@ -753,10 +863,26 @@ def main():
     parser.add_argument('--lustr-source', type=Path, help='verify the clean Lustr checkout against the build receipt')
     parser.add_argument('--lustr-revision', help='expected Lustr source commit')
     for name in ('toolchain', 'output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+        parser.add_argument('--' + name, type=Path)
     parser.add_argument('--manifest-path', type=Path, help='verify a trusted Cargo workspace instead of the controls')
     parser.add_argument('--admit', type=Path, help='require fresh workspace replay to match this prior report')
+    parser.add_argument('--generation-store', type=Path, help='retain outputs of an independently admitted replay')
+    parser.add_argument('--verify-generation', metavar='TRUSTED_DIGEST', help='validate stored bytes against a trusted replay digest')
     args = parser.parse_args()
+    if args.verify_generation is not None:
+        if not args.generation_store or any((args.sdk, args.lustr_source, args.lustr_revision, args.toolchain,
+                                             args.manifest_path, args.output, args.admit)):
+            parser.error('--verify-generation requires only --generation-store and the trusted digest')
+        try:
+            verify_generation(args.generation_store, args.verify_generation)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            parser.exit(1, f'blueFe generation validation failed: {exc}\n')
+        print(f'Artifact bytes match admission {args.verify_generation}')
+        return
+    if not args.toolchain or not args.output:
+        parser.error('--toolchain and --output are required for compilation')
+    if args.generation_store and not args.admit:
+        parser.error('--generation-store requires --admit for publication')
     if bool(args.lustr_source) != bool(args.lustr_revision):
         parser.error('--lustr-source and --lustr-revision must be supplied together')
     if args.admit and not args.manifest_path:
@@ -768,7 +894,7 @@ def main():
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
         if args.manifest_path:
-            verify_workspace(toolchain, args.manifest_path, args.output, admit=args.admit, **inputs)
+            verify_workspace(toolchain, args.manifest_path, args.output, admit=args.admit, store=args.generation_store, **inputs)
             return
         compiler = compiler_identity(toolchain, **inputs)
         for kit, native in ((sdk, False), (toolchain, True)):

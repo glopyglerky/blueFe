@@ -155,3 +155,43 @@ that file to both compiler identities in `controls.json`.
 The Lustr pairing workflow runs these controls when both `native_only` and
 `verify_pure` are enabled. Its strict async qualification remains independent.
 A passing scalar verification run cannot satisfy the full language gate.
+
+## Retain and validate replayed outputs
+
+On a trusted local Linux filesystem, add `--generation-store` to the
+second run. The verifier compares the prior evidence with a fresh check
+and build before collecting the new artifacts. The store's parent must
+exist. Keep it outside the source and Cargo target directories.
+
+```sh
+python3 tools/bluefe-lustr-verification.py \
+  --toolchain "$PACKAGE/toolchain" --manifest-path "$PROJECT/Cargo.toml" \
+  --admit "$NEW_OUTPUT/verified-workspace.json" --output "$REPLAY_OUTPUT" \
+  --generation-store "$STORE"
+```
+
+Save the successful replay's `admission_sha256` in a separate trusted
+record. Later, including after a worker restart, validate that generation
+without invoking the compiler.
+
+```sh
+python3 tools/bluefe-lustr-verification.py \
+  --generation-store "$STORE" --verify-generation "$TRUSTED_DIGEST"
+```
+
+The verifier copies each distinct check and build output into a separate
+read-only file named by its digest. This includes library metadata
+sidecars. Cargo can replace its own files independently. The store syncs
+the files and the canonical admission record, then publishes the directory
+under the admission digest with a single rename and syncs its parent.
+Concurrent publishers validate the winning generation. A failed final
+sync leaves durability uncertain. Rerun admission before trusting it.
+Incomplete temporary directories are outside the digest namespace.
+Damaged generations fail validation and are never repaired in place.
+
+The offline command checks the pinned graph and all stored bytes. The
+digest must come from the trusted replay. It cannot establish provenance
+on its own. This check neither certifies changed source nor issues new
+compiler import authority. The store assumes cooperating writers, local
+rename semantics and trustworthy filesystem access. It provides no
+protection against a writer changing files after validation.

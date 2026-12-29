@@ -296,6 +296,105 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.verify_workspace_graph('check', messages, proofs, expected)
 
+    def sample_generation(self):
+        artifacts = {}
+        for label in ('checked', 'archive', 'metadata'):
+            path = self.root / label
+            path.write_bytes(label.encode())
+            artifacts[V.PAIR.digest(path)] = path
+        checked, archive, metadata = artifacts
+        def phase(op, outputs):
+            row = dict(schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                       target_sha256='library', dependency_targets=[], artifact_sha256=outputs,
+                       mode=op, functions=1, blocks=1, checked=1)
+            return dict(proofs=[row], elapsed_ns=10)
+        report = dict(schema='bluefe-verified-workspace-v2', contract='scalar-ir-total-pure',
+                      compiler=dict(bluefe_dirty=False, build=dict(rust_driver=False)), graph_targets=1,
+                      backend_verified=False, phases=dict(check=phase('check', [checked]),
+                                                        build=phase('build', [archive, metadata])))
+        return report, artifacts, self.root / 'generations'
+
+    def test_generation_requires_replay_and_independent_files(self):
+        report, artifacts, store = self.sample_generation()
+        identity = V.admission_digest(report)
+        prior = self.root / 'prior'
+        with self.assertRaisesRegex(ValueError, 'requires independent'):
+            V.publish_workspace(self.root, report, None, store=store, artifacts=artifacts)
+        prior.write_text(json.dumps(dict(report, admission_sha256='0' * 64)))
+        with self.assertRaisesRegex(ValueError, 'replay differs'):
+            V.publish_workspace(self.root, report, prior, store=store, artifacts=artifacts)
+        self.assertFalse(store.exists())
+        prior.write_text(json.dumps(dict(report, admission_sha256=identity)))
+        V.publish_workspace(self.root, report, prior, store=store, artifacts=artifacts)
+        for digest, original in artifacts.items():
+            self.assertFalse(original.samefile(store / identity / digest))
+            original.write_text('changed')
+        self.assertEqual(V.verify_generation(store, identity), V.admission_payload(report))
+        with self.assertRaises(ValueError):
+            V.verify_generation(store, '../untrusted')
+        manifest = store / identity / 'admission.json'
+        manifest.chmod(0o600)
+        manifest.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'trusted admission'):
+            V.verify_generation(store, identity)
+
+    def test_generation_rejects_partial_changed_and_linked_outputs(self):
+        report, artifacts, store = self.sample_generation()
+        identity = V.admission_digest(report)
+        payload = V.admission_payload(report)
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            V.retain_generation(store, payload, {})
+        key = next(iter(artifacts))
+        with self.assertRaisesRegex(ValueError, 'changed before'):
+            V.retain_generation(store, payload, dict(artifacts, **{key: self.root / 'metadata'}))
+        with patch.object(V.os, 'rename', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                V.retain_generation(store, payload, artifacts)
+        self.assertEqual(list(store.iterdir()), [])
+        V.retain_generation(store, payload, artifacts)
+        directory = store / identity
+        member = directory / key
+        member.unlink()
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            V.verify_generation(store, identity)
+        member.symlink_to(artifacts[key])
+        with self.assertRaisesRegex(ValueError, 'artifact changed'):
+            V.verify_generation(store, identity)
+        member.unlink()
+        member.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'artifact changed'):
+            V.retain_generation(store, payload, artifacts)
+        self.assertEqual(member.read_bytes(), b'corrupt')
+
+    def test_generation_concurrent_replay_and_postcommit_recovery(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        report, artifacts, store = self.sample_generation()
+        identity = V.admission_digest(report)
+        payload = V.admission_payload(report)
+        original = os.rename
+        barrier = Barrier(2, timeout=10)
+        def concurrent(*args):
+            barrier.wait()
+            original(*args)
+        with patch.object(V.os, 'rename', side_effect=concurrent), ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [workers.submit(V.retain_generation, store, payload, artifacts) for _ in range(2)]
+            for future in futures:
+                future.result()
+        self.assertEqual(list(store.iterdir()), [store / identity])
+        self.assertEqual(V.verify_generation(store, identity), payload)
+        fresh = self.root / 'fresh'
+        sync = V.sync_directory
+        def interrupted(path):
+            if path == fresh:
+                raise OSError('directory sync failed')
+            sync(path)
+        with patch.object(V, 'sync_directory', side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                V.retain_generation(fresh, payload, artifacts)
+        V.retain_generation(fresh, payload, artifacts)
+        self.assertEqual(V.verify_generation(fresh, identity), payload)
+
     def test_admission_replays_all_targets_and_rejects_stale_claims(self):
         first = dict(target_sha256='a', dependency_targets=[], inputs_sha256='src', artifact_sha256=['out'])
         second = dict(target_sha256='b', dependency_targets=['a'], inputs_sha256='client', checked=1)
