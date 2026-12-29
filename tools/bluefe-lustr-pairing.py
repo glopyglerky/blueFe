@@ -59,13 +59,17 @@ def fingerprint(value):
 
 
 def read_json(path):
+    return parse_json(path.read_text())
+
+
+def parse_json(text):
     def unique(pairs):
         data = dict(pairs)
         if len(data) != len(pairs):
             raise ValueError('duplicate JSON field')
         return data
 
-    data = json.loads(path.read_text(), object_pairs_hook=unique)
+    data = json.loads(text, object_pairs_hook=unique)
     if not isinstance(data, dict):
         raise ValueError('expected a JSON object')
     return data

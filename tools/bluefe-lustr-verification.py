@@ -198,7 +198,7 @@ def workspace_contract(phases):
     # A warm worker may recheck fewer bodies. Its total proof inventory
     # must still be the same for both compilation modes.
     def inventory(phase):
-        return {key: (proof['functions'], proof['blocks']) for key, proof in phase.items()}
+        return {key: (proof['functions'], proof['blocks'], proof['scalar_inputs']) for key, proof in phase.items()}
     if inventory(phases['check']) != inventory(phases['build']):
         raise ValueError('proof inventory changed between check and build')
     found = transfers(phases['check'])
@@ -210,6 +210,11 @@ def workspace_contract(phases):
 def proof_outputs(row, op, library):
     outputs = row.get('artifact_sha256')
     validate_transfers(row, library)
+    scalars = row.get('scalar_inputs')
+    if (not isinstance(scalars, dict) or set(scalars) != {'local', 'imported', 'evaluator_verified'}
+            or scalars['evaluator_verified'] is not False
+            or any(type(scalars[k]) is not int or scalars[k] < 0 for k in ('local', 'imported'))):
+        raise ValueError('invalid scalar input inventory')
     if (row.get('backend_verified') is not False or row.get('mode') != op
             or type(row.get('functions')) is not int or row['functions'] < 1
             or type(row.get('blocks')) is not int or row['blocks'] < row['functions']
@@ -361,7 +366,7 @@ def exercise(toolchain, output, *, native):
                     if provider.read_text() != case.provider or consumer.read_text() != case.consumer:
                         raise ValueError('compiler modified input')
                     validate(record, messages, rejection, provider_changed, previous)
-                    record['proofs'] = [json.loads(line) for line in proof_log.read_text().splitlines()]
+                    record['proofs'] = [PAIR.parse_json(line) for line in proof_log.read_text().splitlines()]
                     validate_proofs(record, messages, providers)
                     if operation == 'build' and not rejection:
                         execution = PAIR.run([binary], root, env)
@@ -454,7 +459,7 @@ def verify_archive_pair(files, name, outputs):
     raise ValueError('no verified archive and metadata pair')
 
 
-def bind_provider(operation, row, owner, library, outputs, required, providers, ancestors):
+def bind_provider(operation, row, owner, library, outputs, required, providers, provider_scalars):
     """Apply the same dependency and byte-pair rules to live and stored graphs."""
     inputs = row.get('dependencies')
     if not isinstance(inputs, list):
@@ -472,11 +477,16 @@ def bind_provider(operation, row, owner, library, outputs, required, providers, 
         dependencies.add(package)
     if not required.issubset(dependencies):
         raise ValueError('proof omits a required Cargo dependency')
-    allowed = required.copy()
+    allowed = {}
     for package in required:
-        allowed.update(ancestors[package])
+        allowed.update(provider_scalars[package])
     if not dependencies.issubset(allowed):
         raise ValueError('dependency has no verified predecessor')
+    scalars = row['scalar_inputs']
+    # Count each reachable provider only once. Private definitions can
+    # contribute to the upper bound without appearing in the import.
+    if scalars['imported'] > sum(allowed.values()):
+        raise ValueError('scalar inputs exceed verified provider definitions')
 
     if not library:
         return
@@ -490,14 +500,15 @@ def bind_provider(operation, row, owner, library, outputs, required, providers, 
         bind(outputs[0], outputs[0])
     else:
         bind(outputs[0], None)
-    ancestors[owner] = allowed
+    allowed[owner] = scalars['local']
+    provider_scalars[owner] = allowed
 
 
 def verify_workspace_graph(operation, messages, proofs, required, *, capture=None):
     artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
     if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
         raise ValueError('each workspace artifact must have a fresh proof')
-    reached, providers, ancestors = {}, {}, {}
+    reached, providers, provider_scalars = {}, {}, {}
     for message, row in zip(artifacts, proofs, strict=True):
         target = message['target']
         name = target['name'].replace('-', '_')
@@ -516,7 +527,7 @@ def verify_workspace_graph(operation, messages, proofs, required, *, capture=Non
         else:
             if not files or [PAIR.digest(f) for f in files] != outputs:
                 raise ValueError('changed workspace output')
-        bind_provider(operation, row, message['package_id'], library, outputs, required[key], providers, ancestors)
+        bind_provider(operation, row, message['package_id'], library, outputs, required[key], providers, provider_scalars)
         if capture is not None:
             for digest, path in zip(outputs, files, strict=True):
                 capture.setdefault(digest, path)
@@ -713,14 +724,14 @@ def generation_members(payload):
     order = tuple(TopologicalSorter(dependencies).static_order())
     members = set()
     for operation, phase in payload['phases'].items():
-        providers, ancestors = {}, {}
+        providers, provider_scalars = {}, {}
         for key in order:
             proof = phase[key]
             if key != proof['target_sha256']:
                 raise ValueError('inconsistent generation target')
             library = len(build[key]['artifact_sha256']) == 2
             outputs = proof_outputs(proof, operation, library)
-            bind_provider(operation, proof, key, library, outputs, dependencies[key], providers, ancestors)
+            bind_provider(operation, proof, key, library, outputs, dependencies[key], providers, provider_scalars)
             members.update(outputs)
     if payload['contract'] != workspace_contract(payload['phases']):
         raise ValueError('generation does not match the verified scope')
@@ -922,7 +933,7 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
                 errors = [m['message']['message'] for m in messages if m.get('reason') == 'compiler-message'
                           and m['message']['level'] == 'error']
                 raise ValueError(f'workspace {operation} rejected: ' + (errors[0] if errors else result.stderr.strip()))
-            proofs = [json.loads(line) for line in log.read_text().splitlines()]
+            proofs = [PAIR.parse_json(line) for line in log.read_text().splitlines()]
             work = record
             crates = [p['crate'] for p in proofs]
             if jobs > 1:

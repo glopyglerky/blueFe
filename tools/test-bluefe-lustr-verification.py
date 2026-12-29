@@ -128,6 +128,7 @@ class VerificationTests(unittest.TestCase):
         providers = {'build': ['a' * 64, 'b' * 64]}
         edge = dict(archive_sha256=providers['build'][0], metadata_input_sha256=providers['build'][1])
         proof = dict(root_source_sha256='c' * 64, dependencies=[edge], schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                     scalar_inputs=dict(local=0, imported=0, evaluator_verified=False),
                      crate='client', mode='build', functions=1, blocks=2, checked=1,
                      artifact_sha256=[V.PAIR.digest(output)])
         record = dict(lane='native', built=['client'], operation='build', proofs=[proof], consumer_sha256='c' * 64)
@@ -152,6 +153,7 @@ class VerificationTests(unittest.TestCase):
         message = dict(reason='compiler-artifact', target=dict(name='policy'),
                        filenames=[str(archive)], fresh=False)
         proof = dict(root_source_sha256='c' * 64, dependencies=[], schema='lustr-purity-v1',
+                     scalar_inputs=dict(local=0, imported=0, evaluator_verified=False),
                      scope='scalar-ir-total-pure', backend_verified=False, crate='policy', mode='build',
                      functions=1, blocks=1, checked=1, artifact_sha256=list(map(V.PAIR.digest, (archive, metadata))))
         record = dict(lane='native', built=['policy'], operation='build', proofs=[proof], provider_sha256='c' * 64)
@@ -258,12 +260,19 @@ class VerificationTests(unittest.TestCase):
             messages.append(dict(reason='compiler-artifact', package_id=name, target=dict(
                 name=name, kind=[kind], src_path=str(src)), filenames=[str(output)], fresh=False))
             proofs.append(dict(schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                               scalar_inputs=dict(local=0, imported=0, evaluator_verified=False),
                                crate=name, mode='check', functions=1, checked=1, blocks=1,
                                root_source_sha256=V.PAIR.digest(src), dependencies=[],
                                artifact_sha256=[V.PAIR.digest(output)]))
         proofs[1]['dependencies'].append(dict(metadata_input_sha256=V.PAIR.digest(metadata), archive_sha256=None))
         expected = {('client', 'client', ('bin',)): {'policy'}, ('policy', 'policy', ('lib',)): set()}
         V.verify_workspace_graph('check', messages, proofs, expected)
+        proofs[1]['scalar_inputs']['imported'] = 1
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            V.verify_workspace_graph('check', messages, proofs, expected)
+        proofs[0]['scalar_inputs']['local'] = 1
+        V.verify_workspace_graph('check', messages, proofs, expected)
+        proofs[1]['scalar_inputs']['imported'] = 0
         aligned = V.align_workspace_artifacts(messages[::-1], proofs)
         self.assertEqual(aligned, messages)
         V.verify_workspace_graph('check', aligned, proofs, expected)
@@ -305,6 +314,7 @@ class VerificationTests(unittest.TestCase):
         checked, archive, metadata = artifacts
         def phase(op, outputs):
             row = dict(schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
+                       scalar_inputs=dict(local=0, imported=0, evaluator_verified=False),
                        target_sha256='a' * 64, dependency_targets=[], artifact_sha256=outputs, dependencies=[],
                        crate='provider', root_source_sha256='1' * 64, inputs_sha256='2' * 64, source_files=1,
                        mode=op, functions=1, blocks=1, checked=1)
@@ -314,6 +324,49 @@ class VerificationTests(unittest.TestCase):
                       backend_verified=False, phases=dict(check=phase('check', [checked]),
                                                         build=phase('build', [archive, metadata])))
         return report, artifacts, self.root / 'generations'
+
+    def test_scalar_inventory_requires_typed_counts_and_excludes_evaluator_claims(self):
+        report, _, _ = self.sample_generation()
+        row = report['phases']['check']['proofs'][0]
+        inputs = row.pop('scalar_inputs')
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            V.proof_outputs(row, 'check', True)
+        for invalid in (None, [], {}, dict(inputs, evaluator_verified=True),
+                        dict(inputs, evaluator_verified=0), dict(inputs, imported=False),
+                        dict(inputs, imported=-1), dict(inputs, local=True),
+                        dict(inputs, local=1.0), dict(inputs, local=-1), dict(inputs, extra=0)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'scalar'):
+                V.proof_outputs(dict(row, scalar_inputs=invalid), 'check', True)
+
+    def test_scalar_inventory_must_match_across_phases_and_have_verified_origins(self):
+        report, artifacts, store = self.sample_generation()
+        checked, built = [report['phases'][op]['proofs'][0]['scalar_inputs'] for op in ('check', 'build')]
+        checked['local'] = 1
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            V.retain_generation(store, V.admission_payload(report), artifacts)
+        self.assertFalse(store.exists())
+        built['local'] = 1
+        self.assertEqual(V.generation_members(V.admission_payload(report)), set(artifacts))
+        checked['imported'] = built['imported'] = 1
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            V.retain_generation(store, V.admission_payload(report), artifacts)
+        self.assertFalse(store.exists())
+
+    def test_diamond_counts_only_distinct_reachable_scalar_definitions(self):
+        providers, inventory = {}, {}
+
+        def bind(owner, local, imported, *deps):
+            edges = [dict(metadata_input_sha256=dep, archive_sha256=None) for dep in deps]
+            row = dict(dependencies=edges, scalar_inputs=dict(local=local, imported=imported, evaluator_verified=False))
+            V.bind_provider('check', row, owner, True, [owner], set(deps), providers, inventory)
+
+        bind('base', 1, 0)
+        bind('unrelated', 3, 0)
+        bind('left', 0, 1, 'base')
+        bind('right', 0, 1, 'base')
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            bind('top', 1, 2, 'left', 'right')
+        bind('top', 1, 1, 'left', 'right')
 
     def test_generation_checks_coverage_across_fresh_and_retained_phases(self):
         report, artifacts, _ = self.sample_generation()
@@ -697,6 +750,35 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 depfile.write_text(invalid)
                 V.workspace_sources(target, self.root, messages)
+
+    @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
+    def test_ambiguous_native_scalar_input_log_cannot_publish(self):
+        tc = Path(os.environ['BLUEFE_TEST_NATIVE']).resolve()
+        manifest = self.root / 'Cargo.toml'
+        manifest.write_text('[package]\nname="limits"\nversion="0.1.0"\nedition="2024"\n[workspace]\n')
+        (self.root / 'src').mkdir()
+        (self.root / 'src/lib.rs').write_text(
+            '#![no_std]\npub const MAX: u32 = 20;\npub fn fits(n: u32) -> bool { n <= MAX }\n')
+        env = V.PAIR.cargo_environment(tc, self.root)
+        result = V.PAIR.run([tc / 'bin/cargo', 'generate-lockfile', '--offline'], self.root, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = V.PAIR.cargo_request
+        output = self.root / 'ambiguous'
+        output.mkdir()
+
+        def duplicate_claim(*args, **kwargs):
+            result = original(*args, **kwargs)
+            log = output / 'proofs.jsonl'
+            proof = log.read_text()
+            self.assertIn('"evaluator_verified":false', proof)
+            log.write_text(proof.replace('"evaluator_verified":false',
+                                         '"evaluator_verified":true,"evaluator_verified":false'))
+            return result
+
+        with (patch.object(V.PAIR, 'cargo_request', side_effect=duplicate_claim),
+              self.assertRaisesRegex(ValueError, 'duplicate')):
+            V.verify_workspace(tc, manifest, output)
+        self.assertFalse((output / 'verified-workspace.json').exists())
 
     @unittest.skipUnless(os.environ.get('BLUEFE_TEST_NATIVE'), 'requires a driver-free Lustr kit')
     def test_parallel_workspace_binds_each_library_to_its_own_inputs(self):
