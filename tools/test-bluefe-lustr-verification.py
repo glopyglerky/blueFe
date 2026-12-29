@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -286,6 +287,40 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             V.publish_workspace(self.root, summary, prior)
         self.assertFalse(published.exists())
+
+    @unittest.skipUnless(hasattr(os, 'O_DIRECTORY'), 'workspace publication requires POSIX directory descriptors')
+    def test_workspace_publication_syncs_before_and_after_commit(self):
+        summary = dict(compiler=dict(bluefe_dirty=False), phases={})
+        final = self.root / 'verified-workspace.json'
+        calls = []
+        sync = os.fsync
+
+        def observe(fd):
+            calls.append((stat.S_ISDIR(os.fstat(fd).st_mode), final.exists()))
+            sync(fd)
+
+        with patch.object(V.os, 'fsync', side_effect=observe):
+            V.publish_workspace(self.root, summary, None)
+        self.assertEqual(calls, [(False, False), (True, True)])
+        before = final.read_bytes()
+        with self.assertRaises(FileExistsError):
+            V.publish_workspace(self.root, dict(summary, second=True), None)
+        self.assertEqual(final.read_bytes(), before)
+        self.assertEqual(list(self.root.iterdir()), [final])
+
+    @unittest.skipUnless(hasattr(os, 'O_DIRECTORY'), 'workspace publication requires POSIX directory descriptors')
+    def test_workspace_publication_reports_the_exact_failure_boundary(self):
+        summary = dict(compiler=dict(bluefe_dirty=False), phases={})
+        final = self.root / 'verified-workspace.json'
+        with patch.object(V.os, 'fsync', side_effect=OSError('file sync')):
+            with self.assertRaisesRegex(OSError, 'file sync'):
+                V.publish_workspace(self.root, summary, None)
+        self.assertEqual(list(self.root.iterdir()), [])
+        with patch.object(V.os, 'fsync', side_effect=[None, OSError('dir sync')]):
+            with self.assertRaisesRegex(OSError, 'durability is unknown'):
+                V.publish_workspace(self.root, summary, None)
+        self.assertEqual(list(self.root.iterdir()), [final])
+        self.assertEqual(V.PAIR.read_json(final)['admission_sha256'], V.admission_digest(summary))
 
     def test_cargo_fingerprints_bind_flags_and_profile(self):
         directory = self.root / 'unit/fingerprint'

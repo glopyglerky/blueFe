@@ -586,10 +586,22 @@ def publish_workspace(output, summary, prior):
         if (previous.pop('admission_sha256', None) != identity or admission_digest(previous) != identity
                 or summary['compiler']['bluefe_dirty']):
             raise ValueError('workspace replay differs from the requested evidence')
-    with tempfile.NamedTemporaryFile(dir=output, mode='w') as report:
-        print(json.dumps(dict(summary, admission_sha256=identity), sort_keys=True, indent=2), file=report)
-        report.flush()
-        os.link(report.name, output / 'verified-workspace.json')
+    # Publish exactly once. Failed writes leave no admission marker. Once
+    # linked, retain the complete report even if directory sync fails.
+    directory = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with tempfile.NamedTemporaryFile(dir=output, mode='w') as report:
+            print(json.dumps(dict(summary, admission_sha256=identity), sort_keys=True, indent=2), file=report)
+            report.flush()
+            os.fsync(report.fileno())
+            os.link(Path(report.name).name, 'verified-workspace.json',
+                    src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        try:
+            os.fsync(directory)
+        except OSError as exc:
+            raise OSError(f'workspace report linked but directory durability is unknown: {exc}') from exc
+    finally:
+        os.close(directory)
 
 
 def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revision=None, admit=None):

@@ -15,8 +15,14 @@ A zero exit and `verified-workspace.json` mean that both frozen Cargo check
 and build passed for the selected graph. The executables are under
 `target/debug` inside the output directory. The runner does not execute
 them. On failure, keep the diagnostics private. A failed run can leave
-individual compiler outputs and intermediate records. Only the final
-workspace report means both phases passed.
+individual compiler outputs and intermediate records. The runner syncs the
+completed report before linking it under its final name and syncs the
+output directory afterward. An existing report is never replaced. If
+directory sync fails after the link, the command fails and leaves the
+complete report in place with uncertain durability. Require a successful
+exit and replay into a new directory before admission. This covers the
+report within its output directory. Cargo files and ancestor directories
+have separate lifetimes.
 
 ## Independently replay a report
 
