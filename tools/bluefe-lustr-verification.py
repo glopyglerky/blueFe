@@ -1,6 +1,7 @@
 import argparse
 import errno
 import stat
+from graphlib import TopologicalSorter
 import hashlib
 import importlib.util
 import json
@@ -410,6 +411,45 @@ def verify_archive_pair(files, name, outputs):
     raise ValueError('no verified archive and metadata pair')
 
 
+def bind_provider(operation, row, owner, library, outputs, required, providers, ancestors):
+    """Apply the same dependency and byte-pair rules to live and stored graphs."""
+    inputs = row.get('dependencies')
+    if not isinstance(inputs, list):
+        raise ValueError('missing dependency proof inventory')
+    dependencies = set()
+    for edge in inputs:
+        if (not isinstance(edge, dict) or 'archive_sha256' not in edge
+                or (edge.get('metadata_input_sha256'), edge['archive_sha256']) not in providers):
+            raise ValueError('dependency has no verified predecessor')
+        if operation == 'build' and not library and edge['archive_sha256'] is None:
+            raise ValueError('no verified archive and metadata pair')
+        package = providers[edge['metadata_input_sha256'], edge['archive_sha256']]
+        if package in dependencies:
+            raise ValueError('duplicate dependency in proof')
+        dependencies.add(package)
+    if not required.issubset(dependencies):
+        raise ValueError('proof omits a required Cargo dependency')
+    allowed = required.copy()
+    for package in required:
+        allowed.update(ancestors[package])
+    if not dependencies.issubset(allowed):
+        raise ValueError('dependency has no verified predecessor')
+
+    if not library:
+        return
+
+    def bind(metadata, archive):
+        if providers.setdefault((metadata, archive), owner) != owner:
+            raise ValueError('unexpected compilation target')
+    if operation == 'build':
+        bind(outputs[1], None)
+        bind(outputs[1], outputs[0])
+        bind(outputs[0], outputs[0])
+    else:
+        bind(outputs[0], None)
+    ancestors[owner] = allowed
+
+
 def verify_workspace_graph(operation, messages, proofs, required, *, capture=None):
     artifacts = [m for m in messages if m.get('reason') == 'compiler-artifact']
     if len(artifacts) != len(proofs) or any(m['fresh'] for m in artifacts):
@@ -424,47 +464,16 @@ def verify_workspace_graph(operation, messages, proofs, required, *, capture=Non
         if row.get('crate') != name or row.get('root_source_sha256') != PAIR.digest(Path(target['src_path'])):
             raise ValueError('proof does not match the selected source')
         outputs = proof_outputs(row, operation, library)
-        inputs = row.get('dependencies')
-        if not isinstance(inputs, list):
-            raise ValueError('missing dependency proof inventory')
-        dependencies = set()
-        for edge in inputs:
-            if (not isinstance(edge, dict) or 'archive_sha256' not in edge
-                    or (edge.get('metadata_input_sha256'), edge['archive_sha256']) not in providers):
-                raise ValueError('dependency has no verified predecessor')
-            if operation == 'build' and not library and edge['archive_sha256'] is None:
-                raise ValueError('no verified archive and metadata pair')
-            package = providers[edge['metadata_input_sha256'], edge['archive_sha256']]
-            if package in dependencies:
-                raise ValueError('duplicate dependency in proof')
-            dependencies.add(package)
         key = (message['package_id'], target['name'], tuple(target['kind']))
         if key not in required or key in reached:
             raise ValueError('unexpected compilation target')
-        if not required[key].issubset(dependencies):
-            raise ValueError('proof omits a required Cargo dependency')
-        allowed = required[key].copy()
-        for package in required[key]:
-            allowed.update(ancestors[package])
-        if not dependencies.issubset(allowed):
-            raise ValueError('dependency has no verified predecessor')
-
-        def bind(metadata, archive):
-            if providers.setdefault((metadata, archive), message['package_id']) != message['package_id']:
-                raise ValueError('unexpected compilation target')
         files = [Path(f) for f in message['filenames']]
         if library and operation == 'build':
             files = verify_archive_pair(files, name, outputs)
-            bind(outputs[1], None)
-            bind(outputs[1], outputs[0])
-            bind(outputs[0], outputs[0])
         else:
             if not files or [PAIR.digest(f) for f in files] != outputs:
                 raise ValueError('changed workspace output')
-            if library:
-                bind(outputs[0], None)
-        if library:
-            ancestors[message['package_id']] = allowed
+        bind_provider(operation, row, message['package_id'], library, outputs, required[key], providers, ancestors)
         if capture is not None:
             for digest, path in zip(outputs, files, strict=True):
                 capture.setdefault(digest, path)
@@ -648,16 +657,32 @@ def generation_members(payload):
     targets = set(payload['phases']['check'])
     if not targets or len(targets) != payload['graph_targets'] or targets != set(payload['phases']['build']):
         raise ValueError('incomplete generation targets')
+    check, build = payload['phases']['check'], payload['phases']['build']
+    dependencies = {}
+    for key in targets:
+        direct = check[key]['dependency_targets']
+        if (not re.fullmatch('[0-9a-f]{64}', key) or type(direct) is not list
+                or direct != sorted(set(direct)) or not set(direct).issubset(targets)
+                or any(check[key][field] != build[key][field] for field in
+                       ('crate', 'root_source_sha256', 'inputs_sha256', 'source_files', 'dependency_targets'))):
+            raise ValueError('inconsistent generation target')
+        dependencies[key] = set(direct)
+    order = tuple(TopologicalSorter(dependencies).static_order())
     members = set()
     for operation, phase in payload['phases'].items():
-        for key, proof in phase.items():
-            if key != proof['target_sha256'] or not set(proof['dependency_targets']).issubset(targets):
+        providers, ancestors = {}, {}
+        for key in order:
+            proof = phase[key]
+            if key != proof['target_sha256']:
                 raise ValueError('inconsistent generation target')
-            members.update(proof_outputs(proof, operation, len(proof['artifact_sha256']) == 2))
+            library = len(build[key]['artifact_sha256']) == 2
+            outputs = proof_outputs(proof, operation, library)
+            bind_provider(operation, proof, key, library, outputs, dependencies[key], providers, ancestors)
+            members.update(outputs)
     return members
 
 
-def verify_generation(store, expected):
+def generation_inventory(store, expected):
     """Compare with a trusted replay pin. The store cannot provide its own authority."""
     if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('invalid trusted admission digest')
@@ -674,10 +699,62 @@ def verify_generation(store, expected):
     members = generation_members(payload)
     if {p.name for p in directory.iterdir()} != members | {manifest.name}:
         raise ValueError('generation member inventory changed')
+    return directory, payload, members
+
+
+def verify_generation(store, expected):
+    directory, payload, members = generation_inventory(store, expected)
     for digest in members:
         blob = directory / digest
         if not stat.S_ISREG(blob.lstat().st_mode) or PAIR.digest(blob) != digest:
             raise ValueError('generation artifact changed')
+    return payload
+
+
+def copy_artifact(source, destination, digest, mode, failure):
+    with source.open('rb') as src, destination.open('xb') as out:
+        actual = hashlib.sha256()
+        while chunk := src.read(256 * 1024):
+            out.write(chunk)
+            actual.update(chunk)
+        if actual.hexdigest() != digest:
+            raise ValueError(failure)
+        out.flush()
+        os.fchmod(out.fileno(), mode)
+        os.fsync(out.fileno())
+
+
+def restore_generation(store, expected, output):
+    """Restore exactly one pinned graph, never mixing files across generations."""
+    directory, payload, members = generation_inventory(store, expected)
+    if os.path.lexists(output):
+        raise FileExistsError('generation output already exists')
+    if store.resolve() in output.resolve().parents:
+        raise ValueError('output would modify the verified generation')
+    with tempfile.TemporaryDirectory(prefix='.restoring-', dir=output.parent) as tmp:
+        stage = Path(tmp)
+        check, build = payload['phases']['check'], payload['phases']['build']
+        seen = set()
+        for key, row in build.items():
+            target = stage / key
+            target.mkdir(mode=0o700)
+            outputs = row['artifact_sha256']
+            names = ('lib.rlib', 'lib.rmeta') if len(outputs) == 2 else ('executable',)
+            for name, digest in zip(('check.rmeta', *names), check[key]['artifact_sha256'] + outputs, strict=True):
+                source = directory / digest
+                if not stat.S_ISREG(source.lstat().st_mode):
+                    raise ValueError('generation artifact changed')
+                copy_artifact(source, target / name, digest, 0o500 if name == 'executable' else 0o400,
+                              'generation artifact changed')
+                seen.add(digest)
+            sync_directory(target)
+        if seen != members:
+            raise ValueError('incomplete generation restoration')
+        copy_artifact(directory / 'admission.json', stage / 'admission.json', expected, 0o400,
+                      'generation manifest changed during restoration')
+        sync_directory(stage)
+        os.rename(stage, output)
+    sync_directory(output.parent)
     return payload
 
 
@@ -704,18 +781,9 @@ def retain_generation(store, payload, artifacts):
         with tempfile.TemporaryDirectory(prefix='.pending-', dir=store) as tmp:
             stage = Path(tmp)
             for digest in sorted(members):
-                with artifacts[digest].open('rb') as src, (stage / digest).open('xb') as out:
-                    # Cargo can mutate a hardlinked inode. Give the store
-                    # independent files and hash exactly the bytes copied.
-                    actual = hashlib.sha256()
-                    while chunk := src.read(256 * 1024):
-                        out.write(chunk)
-                        actual.update(chunk)
-                    if actual.hexdigest() != digest:
-                        raise ValueError('artifact changed before generation publication')
-                    out.flush()
-                    os.fchmod(out.fileno(), 0o400)
-                    os.fsync(out.fileno())
+                # Never share a writable inode with Cargo.
+                copy_artifact(artifacts[digest], stage / digest, digest, 0o400,
+                              'artifact changed before generation publication')
             with (stage / 'admission.json').open('xb') as out:
                 out.write(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode())
                 out.flush()
@@ -868,13 +936,19 @@ def main():
     parser.add_argument('--admit', type=Path, help='require fresh workspace replay to match this prior report')
     parser.add_argument('--generation-store', type=Path, help='retain outputs of an independently admitted replay')
     parser.add_argument('--verify-generation', metavar='TRUSTED_DIGEST', help='validate stored bytes against a trusted replay digest')
+    parser.add_argument('--restore-to', type=Path, help='restore the pinned generation to a new directory')
     args = parser.parse_args()
+    if args.restore_to and args.verify_generation is None:
+        parser.error('--restore-to requires --verify-generation')
     if args.verify_generation is not None:
         if not args.generation_store or any((args.sdk, args.lustr_source, args.lustr_revision, args.toolchain,
                                              args.manifest_path, args.output, args.admit)):
             parser.error('--verify-generation requires only --generation-store and the trusted digest')
         try:
-            verify_generation(args.generation_store, args.verify_generation)
+            if args.restore_to:
+                restore_generation(args.generation_store, args.verify_generation, args.restore_to)
+            else:
+                verify_generation(args.generation_store, args.verify_generation)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f'blueFe generation validation failed: {exc}\n')
         print(f'Artifact bytes match admission {args.verify_generation}')

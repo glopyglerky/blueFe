@@ -195,3 +195,21 @@ on its own. This check neither certifies changed source nor issues new
 compiler import authority. The store assumes cooperating writers, local
 rename semantics and trustworthy filesystem access. It provides no
 protection against a writer changing files after validation.
+
+### Recover artifacts after a restart
+
+Add `--restore-to "$NEW_DIRECTORY"` to the offline command to copy the
+admitted outputs. The destination must be new, outside the generation
+store, with an existing parent. Each subdirectory uses the Cargo target's
+`target_sha256` and contains `check.rmeta` plus either `lib.rlib` and
+`lib.rmeta` or `executable`. The top-level `admission.json` maps these
+identities to crates. The check output of a binary can be empty.
+
+The reader reconstructs the dependency order, checks each provider's
+metadata and archive identities, and hashes the bytes while copying.
+A single directory rename publishes the results after all checks pass.
+Restoring requires no compiler. It recovers the exact admission graph
+and outputs for comparison or reuse by a trusted local consumer. It
+does not rerun verification, grant a compiler proof or check whether a
+different workspace still matches. Only run executables from a trusted
+build with a compatible runtime.

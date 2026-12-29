@@ -305,7 +305,8 @@ class VerificationTests(unittest.TestCase):
         checked, archive, metadata = artifacts
         def phase(op, outputs):
             row = dict(schema='lustr-purity-v1', scope='scalar-ir-total-pure', backend_verified=False,
-                       target_sha256='library', dependency_targets=[], artifact_sha256=outputs,
+                       target_sha256='a' * 64, dependency_targets=[], artifact_sha256=outputs, dependencies=[],
+                       crate='provider', root_source_sha256='1' * 64, inputs_sha256='2' * 64, source_files=1,
                        mode=op, functions=1, blocks=1, checked=1)
             return dict(proofs=[row], elapsed_ns=10)
         report = dict(schema='bluefe-verified-workspace-v2', contract='scalar-ir-total-pure',
@@ -365,6 +366,76 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'artifact changed'):
             V.retain_generation(store, payload, artifacts)
         self.assertEqual(member.read_bytes(), b'corrupt')
+
+    def test_recovery_validates_bytes_while_copying_and_publishes_all_or_nothing(self):
+        report, artifacts, store = self.sample_generation()
+        identity = V.admission_digest(report)
+        payload = V.admission_payload(report)
+        V.retain_generation(store, payload, artifacts)
+        output = self.root / 'fresh'
+        with patch.object(V.os, 'rename', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                V.restore_generation(store, identity, output)
+        self.assertFalse(output.exists())
+        self.assertFalse(list(self.root.glob('.restoring-*')))
+        with self.assertRaisesRegex(ValueError, 'modify'):
+            V.restore_generation(store, identity, store / 'bad')
+        copy = V.copy_artifact
+
+        def change_after_read(source, *args):
+            if source.name == next(iter(artifacts)):
+                source.chmod(0o600)
+                source.write_bytes(b'changed')
+            copy(source, *args)
+
+        with patch.object(V, 'copy_artifact', side_effect=change_after_read):
+            with self.assertRaisesRegex(ValueError, 'artifact changed'):
+                V.restore_generation(store, identity, output)
+        self.assertFalse(output.exists())
+
+    def test_recover_library_and_executable_after_independent_replay(self):
+        report, artifacts, store = self.sample_generation()
+        binary = self.root / 'program'
+        binary.write_bytes(b'program contents')
+        digest = V.PAIR.digest(binary)
+        artifacts[digest] = binary
+        report['graph_targets'] = 2
+        for operation, phase in report['phases'].items():
+            library = phase['proofs'][0]
+            outputs = library['artifact_sha256']
+            edge = dict(metadata_input_sha256=outputs[-1], archive_sha256=outputs[0] if operation == 'build' else None)
+            phase['proofs'].append(dict(library, crate='client', target_sha256='b' * 64,
+                                        dependency_targets=[library['target_sha256']], dependencies=[edge],
+                                        artifact_sha256=[digest]))
+        payload = V.admission_payload(report)
+        identity = V.admission_digest(report)
+        V.retain_generation(store, payload, artifacts)
+        output = self.root / 'fresh'
+        V.restore_generation(store, identity, output)
+        self.assertEqual(V.PAIR.digest(output / 'admission.json'), identity)
+        for path in output.glob('*/*'):
+            original = artifacts[V.PAIR.digest(path)]
+            self.assertFalse(path.samefile(original))
+            self.assertFalse(path.samefile(store / identity / V.PAIR.digest(original)))
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o500 if path.name == 'executable' else 0o400)
+        self.assertEqual((output / ('b' * 64) / 'executable').read_bytes(), binary.read_bytes())
+        self.assertEqual((output / ('a' * 64) / 'lib.rlib').read_bytes(), b'archive')
+        self.assertEqual((output / ('a' * 64) / 'lib.rmeta').read_bytes(), b'metadata')
+        self.assertEqual((output / ('a' * 64) / 'check.rmeta').read_bytes(), b'checked')
+        with self.assertRaises(FileExistsError):
+            V.restore_generation(store, identity, output)
+        row = payload['phases']['build']['b' * 64]
+        row['dependencies'][0]['archive_sha256'] = digest
+        with self.assertRaisesRegex(ValueError, 'verified predecessor'):
+            V.generation_members(payload)
+        row['dependency_targets'] = []
+        with self.assertRaisesRegex(ValueError, 'generation target'):
+            V.generation_members(payload)
+        for phase in payload['phases'].values():
+            phase['a' * 64]['dependency_targets'] = ['b' * 64]
+            phase['b' * 64]['dependency_targets'] = ['a' * 64]
+        with self.assertRaisesRegex(ValueError, 'cycle'):
+            V.generation_members(payload)
 
     def test_generation_concurrent_replay_and_postcommit_recovery(self):
         from concurrent.futures import ThreadPoolExecutor
