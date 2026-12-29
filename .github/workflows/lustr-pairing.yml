@@ -145,6 +145,8 @@ jobs:
           sdk="$(dirname "$(dirname "$(rustup which rustc)")")"
           BLUEFE_TEST_SDK="$sdk" BLUEFE_TEST_NATIVE="$RUNNER_TEMP/lustr-package/toolchain" \
             python3 blueFe/tools/test-bluefe-lustr-verification.py
+          BLUEFE_TEST_SDK="$sdk" BLUEFE_TEST_NATIVE="$RUNNER_TEMP/lustr-package/toolchain" \
+            python3 blueFe/tools/test-bluefe-lustr-transfers.py
           python3 blueFe/tools/bluefe-lustr-verification.py \
             --lustr-source "$GITHUB_WORKSPACE/lustr-source" \
             --lustr-revision "$REQUESTED_LUSTR_REVISION" \

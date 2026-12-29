@@ -195,6 +195,12 @@ def workspace_contract(phases):
     """Both compiler modes must agree on every provider's move witnesses."""
     def transfers(phase):
         return {key: proof['linear_transfers'] for key, proof in phase.items() if 'linear_transfers' in proof}
+    # A warm worker may recheck fewer bodies. Its total proof inventory
+    # must still be the same for both compilation modes.
+    def inventory(phase):
+        return {key: (proof['functions'], proof['blocks']) for key, proof in phase.items()}
+    if inventory(phases['check']) != inventory(phases['build']):
+        raise ValueError('proof inventory changed between check and build')
     found = transfers(phases['check'])
     if found != transfers(phases['build']):
         raise ValueError('generic transfers changed between check and build')
@@ -207,7 +213,7 @@ def proof_outputs(row, op, library):
     if (row.get('backend_verified') is not False or row.get('mode') != op
             or type(row.get('functions')) is not int or row['functions'] < 1
             or type(row.get('blocks')) is not int or row['blocks'] < row['functions']
-            or type(row.get('checked')) is not int or row['checked'] < 0
+            or type(row.get('checked')) is not int or not 0 <= row['checked'] <= row['functions']
             or not isinstance(outputs, list) or len(outputs) != (2 if library and op == 'build' else 1)
             or any(not isinstance(h, str) or not re.fullmatch('[0-9a-f]{64}', h) for h in outputs)):
         raise ValueError('malformed or mismatched proof')

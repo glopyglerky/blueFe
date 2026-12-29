@@ -315,6 +315,16 @@ class VerificationTests(unittest.TestCase):
                                                         build=phase('build', [archive, metadata])))
         return report, artifacts, self.root / 'generations'
 
+    def test_generation_checks_coverage_across_fresh_and_retained_phases(self):
+        report, artifacts, _ = self.sample_generation()
+        row = report['phases']['build']['proofs'][0]
+        row['checked'] = 0
+        self.assertEqual(V.generation_members(V.admission_payload(report)), set(artifacts))
+        for change in (dict(functions=2, blocks=2), dict(blocks=2), dict(checked=2), dict(checked=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'inventory|malformed'):
+                report['phases']['build']['proofs'][0] = dict(row, **change)
+                V.generation_members(V.admission_payload(report))
+
     def test_generic_transfers_are_explicit_and_linear(self):
         report, artifacts, _ = self.sample_generation()
         report['contract'] = V.TRANSFER_SCOPE
