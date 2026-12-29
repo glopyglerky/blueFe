@@ -213,3 +213,24 @@ and outputs for comparison or reuse by a trusted local consumer. It
 does not rerun verification, grant a compiler proof or check whether a
 different workspace still matches. Only run executables from a trusted
 build with a compatible runtime.
+
+### Generic move witnesses
+
+A provider may return an input directly or move its inputs into a named
+record. For these checked generic bodies, Lustr uses `lustr-purity-v2`
+with the scope `scalar-ir-and-linear-transfers`. Each entry under
+`linear_transfers` names the function, gives its input count and lists
+the zero-based input slot moved to each destination in declaration order.
+For example, the two destinations of a reversed pair receive `[1, 0]`.
+
+blueFe checks that every input occurs exactly once, that each function
+has a distinct name, and that check and build agree on the witnesses.
+The admission digest includes the exact move order. A generation
+containing any such provider must declare the extended scope. Existing
+scalar-only generations keep the original contract. Both require fresh
+independent replay before retention.
+
+The witness establishes a permutation. The native compiler separately
+checks the rigid generic types, borrow rules and supported operations.
+blueFe does not derive a witness from source, prove arbitrary generic
+bodies or certify generated machine instructions.

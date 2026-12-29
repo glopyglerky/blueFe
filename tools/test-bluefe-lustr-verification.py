@@ -315,6 +315,41 @@ class VerificationTests(unittest.TestCase):
                                                         build=phase('build', [archive, metadata])))
         return report, artifacts, self.root / 'generations'
 
+    def test_generic_transfers_are_explicit_and_linear(self):
+        report, artifacts, _ = self.sample_generation()
+        report['contract'] = V.TRANSFER_SCOPE
+        for phase in report['phases'].values():
+            phase['proofs'][0].update(schema='lustr-purity-v2', scope=V.TRANSFER_SCOPE,
+                                      linear_transfers=[dict(name='pair', inputs=2, moves=[1, 0])])
+        self.assertEqual(V.generation_members(V.admission_payload(report)), set(artifacts))
+        row = report['phases']['build']['proofs'][0]
+        for slots in ([1, 1], [0, 0], [0, 2], [0], [False, 1], [0, 1.0], [-1, 0], [0, 1, 2]):
+            row['linear_transfers'][0]['moves'] = slots
+            with self.assertRaisesRegex(ValueError, 'witness'):
+                V.proof_outputs(row, 'build', True)
+        row['linear_transfers'][0]['moves'] = [0, 1]
+        with self.assertRaisesRegex(ValueError, 'changed between'):
+            V.generation_members(V.admission_payload(report))
+        with self.assertRaisesRegex(ValueError, 'scope'):
+            V.proof_outputs(row, 'build', False)
+        row['linear_transfers'][0]['moves'] = [1, 0]
+        report['contract'] = V.SCALAR_SCOPE
+        with self.assertRaisesRegex(ValueError, 'scope'):
+            V.generation_members(V.admission_payload(report))
+        row.update(schema='lustr-purity-v1', scope=V.SCALAR_SCOPE)
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            V.proof_outputs(row, 'build', True)
+
+    def test_generic_transfer_inventory_requires_distinct_bounded_definitions(self):
+        report, _, _ = self.sample_generation()
+        row = report['phases']['check']['proofs'][0]
+        row.update(schema='lustr-purity-v2', scope=V.TRANSFER_SCOPE, functions=2, blocks=2)
+        valid = dict(name='pair', inputs=2, moves=[1, 0])
+        for items in ([], [valid, valid], [dict(valid, inputs=True)], [dict(valid, inputs=0, moves=[])],
+                      [dict(valid, inputs=65, moves=list(range(65)))], [dict(valid, assumed=True)]):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(dict(row, linear_transfers=items), 'check', True)
+
     def test_generation_requires_replay_and_independent_files(self):
         report, artifacts, store = self.sample_generation()
         identity = V.admission_digest(report)

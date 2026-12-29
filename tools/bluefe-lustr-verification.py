@@ -164,10 +164,47 @@ def compiler_identity(toolchain, sdk=None, source=None, revision=None):
     return result
 
 
+SCALAR_SCOPE = 'scalar-ir-total-pure'
+TRANSFER_SCOPE = 'scalar-ir-and-linear-transfers'
+
+
+def validate_transfers(row, library):
+    """Check the compiler's move order as an independent permutation."""
+    if row.get('schema') == 'lustr-purity-v1':
+        if row.get('scope') != SCALAR_SCOPE or 'linear_transfers' in row:
+            raise ValueError('inconsistent scalar proof')
+        return
+    moves = row.get('linear_transfers')
+    if (not library or row.get('schema') != 'lustr-purity-v2' or row.get('scope') != TRANSFER_SCOPE
+            or not isinstance(moves, list) or not moves or type(row.get('functions')) is not int
+            or len(moves) > row['functions']):
+        raise ValueError('invalid generic transfer scope')
+    names = set()
+    for t in moves:
+        if (not isinstance(t, dict) or set(t) != {'name', 'inputs', 'moves'}
+                or not isinstance(t['name'], str) or not re.fullmatch('[a-z_][a-z_0-9]*', t['name'])
+                or t['name'] in names or type(t['inputs']) is not int or not 1 <= t['inputs'] <= 64
+                or not isinstance(t['moves'], list) or len(t['moves']) != t['inputs']
+                or any(type(slot) is not int for slot in t['moves'])
+                or sorted(t['moves']) != list(range(t['inputs']))):
+            raise ValueError('invalid generic transfer witness')
+        names.add(t['name'])
+
+
+def workspace_contract(phases):
+    """Both compiler modes must agree on every provider's move witnesses."""
+    def transfers(phase):
+        return {key: proof['linear_transfers'] for key, proof in phase.items() if 'linear_transfers' in proof}
+    found = transfers(phases['check'])
+    if found != transfers(phases['build']):
+        raise ValueError('generic transfers changed between check and build')
+    return TRANSFER_SCOPE if found else SCALAR_SCOPE
+
+
 def proof_outputs(row, op, library):
     outputs = row.get('artifact_sha256')
-    if (row.get('schema') != 'lustr-purity-v1' or row.get('scope') != 'scalar-ir-total-pure'
-            or row.get('backend_verified') is not False or row.get('mode') != op
+    validate_transfers(row, library)
+    if (row.get('backend_verified') is not False or row.get('mode') != op
             or type(row.get('functions')) is not int or row['functions'] < 1
             or type(row.get('blocks')) is not int or row['blocks'] < row['functions']
             or type(row.get('checked')) is not int or row['checked'] < 0
@@ -649,7 +686,7 @@ def admission_digest(summary):
 
 def generation_members(payload):
     """Derive the complete blob inventory from the replayed graph."""
-    if (payload['schema'] != 'bluefe-verified-workspace-v2' or payload['contract'] != 'scalar-ir-total-pure'
+    if (payload['schema'] != 'bluefe-verified-workspace-v2' or payload['contract'] not in (SCALAR_SCOPE, TRANSFER_SCOPE)
             or payload['backend_verified'] is not False or payload['compiler']['bluefe_dirty'] is not False
             or payload['compiler']['build']['rust_driver'] is not False
             or set(payload['phases']) != {'check', 'build'}):
@@ -679,6 +716,8 @@ def generation_members(payload):
             outputs = proof_outputs(proof, operation, library)
             bind_provider(operation, proof, key, library, outputs, dependencies[key], providers, ancestors)
             members.update(outputs)
+    if payload['contract'] != workspace_contract(payload['phases']):
+        raise ValueError('generation does not match the verified scope')
     return members
 
 
@@ -909,7 +948,10 @@ def verify_workspace(toolchain, manifest, output, *, sdk=None, source=None, revi
                 checked_artifacts = messages
         verify_workspace_graph('check', checked_artifacts, phases['check']['proofs'], required)
         manifest_inputs = sorted((os.path.relpath(p, workspace), fingerprints[p]) for p in manifests)
-        summary = dict(schema='bluefe-verified-workspace-v2', contract='scalar-ir-total-pure',
+        contract = workspace_contract({
+            op: {p['target_sha256']: p for p in phase['proofs']} for op, phase in phases.items()
+        })
+        summary = dict(schema='bluefe-verified-workspace-v2', contract=contract,
                        compiler=compiler, compiler_sha256=compiler['build']['sha256']['bin/lust-core'],
                        cargo_fingerprints_sha256=cargo_fingerprints(Path(env['CARGO_TARGET_DIR']), 2 * len(required)),
                        request=dict(target=platform, jobs=jobs, rustflags=env['CARGO_ENCODED_RUSTFLAGS'],
