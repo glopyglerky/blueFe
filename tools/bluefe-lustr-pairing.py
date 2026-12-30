@@ -128,6 +128,54 @@ def check_sdk_version(sdk, revision, metadata=None):
         raise ValueError('Rust SDK version disagrees with pin')
 
 
+def stage_artifacts(root, records, cache):
+    """Fill a private, disposable SDK cache with just missing pinned artifacts."""
+    cache = Path(cache)
+    if not cache.is_absolute() or cache.is_symlink() or not cache.is_dir():
+        raise ValueError('expected an existing absolute SDK cache directory')
+    staged = 0
+    for item in records:
+        pin = item['sha256']
+        if not re.fullmatch('[0-9a-f]{64}', pin):
+            raise ValueError('invalid SDK digest')
+        target = cache / pin
+
+        def verify():
+            if (target.is_symlink() or not target.is_file() or target.stat().st_size != item['size']
+                    or digest(target) != pin):
+                raise ValueError('invalid cached SDK dependency')
+
+        if target.exists() or target.is_symlink():
+            verify()
+            continue
+        source = (root / item['path']).resolve(strict=True)
+        if not source.is_relative_to(root.resolve()) or not source.is_file():
+            raise ValueError('SDK artifact outside root')
+        # Never expose a partial file to another compiler or overwrite a
+        # concurrent producer. The cache never supplies mode or identity.
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            temp = Path(work) / 'partial'
+            with source.open('rb') as stream, temp.open('xb') as out:
+                remaining = item['size']
+                while remaining > 0:
+                    block = stream.read(min(remaining, 1024 * 1024))
+                    if not block:
+                        raise ValueError('short SDK artifact')
+                    out.write(block)
+                    remaining -= len(block)
+                if stream.read(1):
+                    raise ValueError('oversized SDK artifact')
+            if digest(temp) != pin:
+                raise ValueError('SDK artifact digest mismatch')
+            temp.chmod(0o400)
+            try:
+                os.link(temp, target)
+                staged += item['size']
+            except FileExistsError:
+                verify()
+    return staged
+
+
 def checked_files(root, files):
     observed = {}
     for item in files:
@@ -189,6 +237,9 @@ def metadata_identity(revision, *, source=None, sdk=None, toolchain=None):
             raise ValueError('Cargo differs from the reviewed SDK')
         checked_files(sdk, list(core['sdk_tools'].values()) + tools['tools'] + artifacts(standard))
         check_sdk_version(sdk, revision, pin)
+        cache = os.environ.get('LUSTR_METADATA_CACHE')
+        if cache:
+            stage_artifacts(sdk, expected + artifacts(standard), cache)
     if toolchain:
         if digest(toolchain / 'bin/cargo') != cargo:
             raise ValueError('installed Cargo differs from the reviewed SDK')

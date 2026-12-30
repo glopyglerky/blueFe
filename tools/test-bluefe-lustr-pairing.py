@@ -15,6 +15,28 @@ P = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(P)
 
 
+class CacheTests(unittest.TestCase):
+    def test_incremental_stage_and_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'cache'
+            cache.mkdir()
+            path = root / 'artifact'
+            path.write_bytes(b'first')
+            row = dict(path=path.name, size=5, sha256=P.digest(path))
+            self.assertEqual(P.stage_artifacts(root, [row, row], cache), 5)
+            path.unlink()
+            self.assertEqual(P.stage_artifacts(root, [row], cache), 0)
+            (cache / row['sha256']).unlink()
+            path.write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                P.stage_artifacts(root, [row], cache)
+            self.assertEqual(list(cache.iterdir()), [])
+            (cache / row['sha256']).write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                P.stage_artifacts(root, [row], cache)
+
+
 class PairingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
