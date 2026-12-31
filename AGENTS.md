@@ -275,3 +275,9 @@ explicitly requires it.
 
 For source comments the policy permits an agent to write, explain why the code
 or decision exists rather than restating what the code does.
+
+## Remote interaction and recovery
+
+Keep interaction local and execute work near its inputs. Send bounded changes over reusable authenticated sessions. Keep control traffic separate from bulk data. Use SSH for administration, provisioning and recovery. Measure idle traffic, reconnect behavior and temporary resource release for changes to these paths.
+
+Preserve the protected source tree. When LUSTR_METADATA_CACHE names a private, existing absolute directory, stage only missing pinned SDK artifacts. Verify the original SDK and cache independently. Reject conflicting bytes.
