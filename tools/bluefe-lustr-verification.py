@@ -317,7 +317,6 @@ def validate_transfers(row, library):
             not isinstance(t, dict)
             or set(t) != {"name", "inputs", "moves"}
             or not isinstance(t["name"], str)
-            or not re.fullmatch("(?:[a-z_][a-z_0-9]*::)?[a-z_][a-z_0-9]*", t["name"])
             or t["name"] in names
             or not json_integer(t["inputs"])
             or not 1 <= t["inputs"] <= 64
@@ -327,9 +326,17 @@ def validate_transfers(row, library):
             or sorted(t["moves"]) != list(range(t["inputs"]))
         ):
             raise ValueError("invalid generic transfer witness")
+        # Lustr binds an optional file module, then an optional nominal
+        # owner. Only the file requires another source snapshot.
+        path = re.fullmatch(
+            r"(?:(?P<module>[a-z_][a-z_0-9]*)::)?(?:[A-Z][A-Za-z_0-9]*::)?[a-z_][a-z_0-9]*",
+            t["name"],
+        )
+        if not path:
+            raise ValueError("invalid generic transfer witness")
         names.add(t["name"])
-        if "::" in t["name"]:
-            owners.add(t["name"].split("::", 1)[0])
+        if path["module"]:
+            owners.add(path["module"])
     if owners:
         # Raw records carry compiler snapshots. In the durable form each
         # snapshot has already been matched to a file in Cargo's depfile.

@@ -760,6 +760,40 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 V.proof_outputs(dict(row, linear_transfers=items), "check", True)
 
+    def test_associated_transfer_distinguishes_owner_from_module(self):
+        report, _, _ = self.sample_generation()
+        row = report["phases"]["check"]["proofs"][0]
+        left = dict(name="Offer::pair", inputs=2, moves=[1, 0])
+        right = dict(left, name="Grant::pair", moves=[0, 1])
+        row.update(
+            schema="lustr-purity-v2",
+            scope=V.TRANSFER_SCOPE,
+            functions=2,
+            blocks=2,
+            linear_transfers=[left, right],
+        )
+        V.proof_outputs(row, "check", True)
+        for name in (
+            "Offer::pair",
+            "offer::pair",
+            "Offer::Grant::pair",
+            "Offer::",
+            "Offer::Pair",
+            "store::Grant::pair",
+        ):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(
+                    dict(row, linear_transfers=[left, dict(right, name=name)]),
+                    "check",
+                    True,
+                )
+        row.update(source_files=2, module_sources_sha256="a" * 64)
+        right["name"] = "store::Grant::pair"
+        V.proof_outputs(row, "check", True)
+        left["name"] = "network::Offer::pair"
+        with self.assertRaisesRegex(ValueError, "module"):
+            V.proof_outputs(row, "check", True)
+
     def test_transfer_identity_uses_the_defining_module_and_bound_sources(self):
         report, _, _ = self.sample_generation()
         row = report["phases"]["check"]["proofs"][0]
