@@ -524,6 +524,7 @@ class VerificationTests(unittest.TestCase):
                 crate="provider",
                 root_source_sha256="1" * 64,
                 inputs_sha256="2" * 64,
+                profile_sha256="3" * 64,
                 source_files=1,
                 mode=op,
                 functions=1,
@@ -535,7 +536,42 @@ class VerificationTests(unittest.TestCase):
         report = dict(
             schema="bluefe-verified-workspace-v2",
             contract="scalar-ir-total-pure",
-            compiler=dict(bluefe_dirty=False, build=dict(rust_driver=False)),
+            compiler=dict(
+                bluefe_dirty=False,
+                bluefe_commit="a" * 40,
+                bluefe_tree="b" * 40,
+                build=dict(
+                    schema="lustr-build-v1",
+                    source_commit="c" * 40,
+                    source_tree="d" * 40,
+                    rust_source="e" * 40,
+                    rust_driver=False,
+                    sha256={"bin/lust-core": "4" * 64},
+                ),
+                metadata_sdk=dict(
+                    target="x86_64-unknown-linux-gnu", rust_revision="e" * 40
+                ),
+                runner_sha256="5" * 64,
+                pairing_script_sha256="6" * 64,
+                build_receipt_sha256="7" * 64,
+                runtime_sha256={"host/ar": "f" * 64},
+            ),
+            compiler_sha256="4" * 64,
+            request=dict(
+                target="x86_64-unknown-linux-gnu",
+                frozen=True,
+                workspace=True,
+                jobs=1,
+                rustflags="--lustr-verify=pure",
+                manifest_sha256="8" * 64,
+            ),
+            workspace_targets=1,
+            tests_included=False,
+            cargo_lock_sha256="9" * 64,
+            workspace_manifest_sha256="a" * 64,
+            manifest_count=1,
+            manifests_sha256="b" * 64,
+            cargo_fingerprints_sha256="c" * 64,
             graph_targets=1,
             backend_verified=False,
             phases=dict(
@@ -544,6 +580,39 @@ class VerificationTests(unittest.TestCase):
             ),
         )
         return report, artifacts, self.root / "generations"
+
+    def test_recovery_requires_bound_toolchain_request_and_phase_identities(self):
+        report, artifacts, store = self.sample_generation()
+        original = V.admission_payload(report)
+        for keys, value in [
+            (("graph_targets",), True),
+            (("workspace_targets",), 2),
+            (("manifest_count",), 0),
+            (("tests_included",), True),
+            (("compiler_sha256",), "f" * 64),
+            (("compiler", "metadata_sdk", "rust_revision"), "f" * 40),
+            (("compiler", "build", "source_tree"), "bad"),
+            (("compiler", "runtime_sha256"), {}),
+            (("request", "target"), "another-host"),
+            (("request", "jobs"), True),
+            (("request", "rustflags"), ""),
+            (("cargo_lock_sha256",), "bad"),
+            (("phases", "build", "a" * 64, "profile_sha256"), "a" * 64),
+        ]:
+            changed = json.loads(json.dumps(original))
+            obj = changed
+            for key in keys[:-1]:
+                obj = obj[key]
+            obj[keys[-1]] = value
+            with self.subTest(path=keys), self.assertRaises(ValueError):
+                V.generation_members(changed)
+        for field in ["root_source_sha256", "inputs_sha256", "profile_sha256"]:
+            changed = json.loads(json.dumps(original))
+            for phase in changed["phases"].values():
+                phase["a" * 64][field] = "invalid"
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                V.retain_generation(store, changed, artifacts)
+        self.assertFalse(store.exists())
 
     def test_scalar_inventory_requires_typed_counts_and_excludes_evaluator_claims(self):
         report, _, _ = self.sample_generation()

@@ -1006,6 +1006,87 @@ def admission_digest(summary):
     return PAIR.fingerprint(admission_payload(summary))
 
 
+def validate_generation_context(payload):
+    """Recheck the bindings in a pinned replay without consulting a live compiler."""
+
+    def digest(value, width=64):
+        return (
+            isinstance(value, str)
+            and len(value) == width
+            and re.fullmatch("[0-9a-f]+", value)
+        )
+
+    def hashes(mapping):
+        return (
+            isinstance(mapping, dict)
+            and bool(mapping)
+            and all(
+                isinstance(key, str) and key and digest(value)
+                for key, value in mapping.items()
+            )
+        )
+
+    compiler = payload["compiler"]
+    build, sdk = compiler["build"], compiler.get("metadata_sdk")
+    if (
+        build.get("schema") != "lustr-build-v1"
+        or not all(
+            digest(build.get(k), 40)
+            for k in ("source_commit", "source_tree", "rust_source")
+        )
+        or not all(
+            digest(compiler.get(k), 40) for k in ("bluefe_commit", "bluefe_tree")
+        )
+        or not all(
+            digest(compiler.get(k))
+            for k in ("runner_sha256", "pairing_script_sha256", "build_receipt_sha256")
+        )
+        or not hashes(compiler.get("runtime_sha256"))
+        or not hashes(build.get("sha256"))
+        or not digest(payload.get("compiler_sha256"))
+        or payload["compiler_sha256"] != build["sha256"].get("bin/lust-core")
+        or not isinstance(sdk, dict)
+        or sdk.get("rust_revision") != build["rust_source"]
+    ):
+        raise ValueError("invalid generation compiler identity")
+    request = payload.get("request")
+    if (
+        payload.get("tests_included") is not False
+        or not isinstance(request, dict)
+        or request.get("frozen") is not True
+        or request.get("workspace") is not True
+        or request.get("rustflags") != "--lustr-verify=pure"
+        or not json_integer(request.get("jobs"))
+        or request["jobs"] < 1
+        or not isinstance(request.get("target"), str)
+        or not request["target"]
+        or request["target"] != sdk.get("target")
+        or not digest(request.get("manifest_sha256"))
+        or not all(
+            digest(payload.get(k))
+            for k in (
+                "workspace_manifest_sha256",
+                "cargo_lock_sha256",
+                "manifests_sha256",
+                "cargo_fingerprints_sha256",
+            )
+        )
+        or not all(
+            json_integer(payload.get(k)) and payload[k] > 0
+            for k in ("graph_targets", "workspace_targets", "manifest_count")
+        )
+        or payload["workspace_targets"] > payload["graph_targets"]
+    ):
+        raise ValueError("invalid generation workspace request")
+    for phase in payload["phases"].values():
+        for proof in phase.values():
+            if not all(
+                digest(proof.get(k))
+                for k in ("inputs_sha256", "root_source_sha256", "profile_sha256")
+            ):
+                raise ValueError("invalid generation target identity")
+
+
 def generation_members(payload):
     """Derive the complete blob inventory from the replayed graph."""
     if (
@@ -1017,6 +1098,7 @@ def generation_members(payload):
         or set(payload["phases"]) != {"check", "build"}
     ):
         raise ValueError("unsupported generation contract")
+    validate_generation_context(payload)
     targets = set(payload["phases"]["check"])
     if (
         not targets
@@ -1039,6 +1121,7 @@ def generation_members(payload):
                     "crate",
                     "root_source_sha256",
                     "inputs_sha256",
+                    "profile_sha256",
                     "source_files",
                     "dependency_targets",
                 )
