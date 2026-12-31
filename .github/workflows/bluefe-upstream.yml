@@ -16,6 +16,7 @@ on:
       - 'src/ci/scripts/checkout-submodules.sh'
       - 'src/ci/shared.sh'
       - 'src/ci/run.sh'
+      - 'src/ci/docker/host-x86_64/test-pr-check-1/check-default-config-profiles.sh'
       - 'src/ci/channel'
       - 'tools/test-bluefe-rust-checkout.py'
   pull_request:

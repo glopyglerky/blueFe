@@ -44,6 +44,31 @@ class RustArtifactTests(unittest.TestCase):
         self.assertIn("rust.codegen-backends=llvm,cranelift,gcc", args)
         self.assertIn("--enable-llvm-assertions", args)
 
+    def test_default_profiles_use_pinned_sources_only_on_bluefe(self):
+        script = ROOT / "src/ci/docker/host-x86_64/test-pr-check-1/check-default-config-profiles.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "obj").mkdir()
+            profiles = Path("src/bootstrap/defaults")
+            shutil.copytree(ROOT / profiles, work / profiles)
+            (work / "x.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+            configs = sorted((work / profiles).glob("*.toml"))
+            self.assertTrue(configs)
+            for repo in ("glopyglerky/blueFe", "glopyglerky/bluefe", "rust-lang/rust", ""):
+                with self.subTest(repo=repo):
+                    expected = []
+                    for config in configs:
+                        args = ["check", "--config", f"../{profiles}/{config.name}",
+                                "--dry-run", "--ci=false"]
+                        if repo.lower() == "glopyglerky/bluefe":
+                            args += ["--set", "llvm.download-ci-llvm=false",
+                                     "--set", "rust.download-rustc=false"]
+                        expected.append(args)
+                    result = subprocess.check_output(
+                        ["bash", str(script)], cwd=work / "obj", text=True, timeout=15,
+                        env=dict(os.environ, GITHUB_REPOSITORY=repo, LC_ALL="C"))
+                    self.assertEqual([json.loads(line) for line in result.splitlines()], expected)
+
     def test_upstream_selection_and_explicit_source_build(self):
         args = self.configure("rust-lang/rust")
         self.assertIn("llvm.download-ci-llvm=if-unchanged", args)

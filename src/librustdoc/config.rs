@@ -864,13 +864,13 @@ impl Options {
         let test_run_directory = matches.opt_str("test-run-directory").map(PathBuf::from);
         let persist_doctests = matches.opt_str("persist-doctests").map(PathBuf::from);
         let test_builder = matches.opt_str("test-builder").map(PathBuf::from);
-        let default_builders = if test_builder.is_none() {
-            lustr_documentation_builders()
-        } else {
-            None
-        };
-        let test_builder = test_builder.or_else(|| default_builders.as_ref().map(|(native, _)| native.clone()));
-        let compile_fail_test_builder = matches.opt_str("compile-fail-test-builder").map(PathBuf::from)
+        let default_builders =
+            if test_builder.is_none() { lustr_documentation_builders() } else { None };
+        let test_builder =
+            test_builder.or_else(|| default_builders.as_ref().map(|(native, _)| native.clone()));
+        let compile_fail_test_builder = matches
+            .opt_str("compile-fail-test-builder")
+            .map(PathBuf::from)
             .or_else(|| default_builders.map(|(_, validator)| validator));
         let codegen_options_strs = matches.opt_strs("C");
         let unstable_opts_strs = matches.opt_strs("Z");
@@ -1158,7 +1158,6 @@ fn parse_merge_doctests(
     }
 }
 
-
 /// An installed Lustr documentation tool has its own matching Rust sysroot.
 /// The ordinary compiler and the compile-fail builder are separate entries.
 fn lustr_documentation_builders() -> Option<(PathBuf, PathBuf)> {
@@ -1166,7 +1165,8 @@ fn lustr_documentation_builders() -> Option<(PathBuf, PathBuf)> {
     let bin = executable.parent()?;
     let documentation = bin.parent()?;
     let libexec = documentation.parent()?;
-    if bin.file_name()? != "bin" || documentation.file_name()? != "lustr-rustdoc"
+    if bin.file_name()? != "bin"
+        || documentation.file_name()? != "lustr-rustdoc"
         || libexec.file_name()? != "libexec"
     {
         return None;
