@@ -179,6 +179,17 @@ else
   fi
   RUST_CONFIGURE_ARGS="$RUST_CONFIGURE_ARGS --set rust.codegen-backends=$CODEGEN_BACKENDS"
 
+  # Upstream CI has no artifacts keyed by blueFe's merge base. Use the
+  # checked-out submodule revisions and keep the normal backend test matrix.
+  download_ci_gcc=true
+  if [[ "$GITHUB_REPOSITORY" == glopyglerky/blue[Ff]e ]]; then
+    NO_DOWNLOAD_CI_LLVM=1
+    download_ci_gcc=false
+    if [[ "$RUST_CONFIGURE_ARGS" != *"llvm.download-ci-llvm="* ]]; then
+      RUST_CONFIGURE_ARGS="$RUST_CONFIGURE_ARGS --set llvm.download-ci-llvm=false"
+    fi
+  fi
+
   # We enable this for non-dist builders, since those aren't trying to produce
   # fresh binaries. We currently don't entirely support distributing a fresh
   # copy of the compiler (including llvm tools, etc.) if we haven't actually
@@ -197,8 +208,8 @@ else
     RUST_CONFIGURE_ARGS="$RUST_CONFIGURE_ARGS --set llvm.static-libstdcpp"
   fi
 
-  # Download GCC from CI on test builders
-  RUST_CONFIGURE_ARGS="$RUST_CONFIGURE_ARGS --set gcc.download-ci-gcc=true"
+  # Select the GCC source for test builders.
+  RUST_CONFIGURE_ARGS="$RUST_CONFIGURE_ARGS --set gcc.download-ci-gcc=$download_ci_gcc"
 
   # download-rustc seems to be broken on CI after the stage0 redesign
   # Disable it until these issues are debugged and resolved

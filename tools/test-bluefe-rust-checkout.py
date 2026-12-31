@@ -14,6 +14,47 @@ ROOT = Path(__file__).resolve().parents[1]
 GIT = shutil.which('git')
 
 
+class RustArtifactTests(unittest.TestCase):
+    def configure(self, repository, **options):
+        # Exercise the same script used inside Docker. Capture its argv and
+        # stop at configure, before make or any real compiler build.
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name in ("curl", "sccache"):
+                stub = work / name
+                stub.write_text("#!/bin/sh\nexit 0\n")
+                stub.chmod(0o700)
+            configure = work / "configure"
+            configure.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args\nexit 73\n')
+            configure.chmod(0o700)
+            env = dict(PATH=directory + os.pathsep + os.environ["PATH"],
+                       HOME=directory, NO_CHANGE_USER="1", SRC=".",
+                       GITHUB_REPOSITORY=repository, **options)
+            run = subprocess.run(["bash", str(ROOT / "src/ci/run.sh")], cwd=work,
+                                 env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 73, run.stdout + run.stderr)
+            return (work / "args").read_text().splitlines()
+
+    def test_bluefe_builds_pinned_toolchains_from_source(self):
+        args = self.configure("glopyglerky/blueFe", ENABLE_GCC_CODEGEN="1")
+        self.assertEqual([a for a in args if a.startswith("llvm.download-ci-llvm=")],
+                         ["llvm.download-ci-llvm=false"])
+        self.assertEqual([a for a in args if a.startswith("gcc.download-ci-gcc=")],
+                         ["gcc.download-ci-gcc=false"])
+        self.assertIn("rust.codegen-backends=llvm,cranelift,gcc", args)
+        self.assertIn("--enable-llvm-assertions", args)
+
+    def test_upstream_selection_and_explicit_source_build(self):
+        args = self.configure("rust-lang/rust")
+        self.assertIn("llvm.download-ci-llvm=if-unchanged", args)
+        self.assertIn("gcc.download-ci-gcc=true", args)
+        args = self.configure("glopyglerky/bluefe", NO_DOWNLOAD_CI_LLVM="1",
+                              RUST_CONFIGURE_ARGS="--set llvm.download-ci-llvm=false")
+        self.assertEqual(args.count("llvm.download-ci-llvm=false"), 1)
+        self.assertNotIn("llvm.download-ci-llvm=if-unchanged", args)
+        self.assertIn("gcc.download-ci-gcc=false", args)
+
+
 class RustCheckoutTests(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.TemporaryDirectory()
