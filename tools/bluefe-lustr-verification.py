@@ -303,7 +303,7 @@ def validate_transfers(row, library):
     moves = row.get("linear_transfers")
     if (
         not library
-        or row.get("schema") != "lustr-purity-v2"
+        or row.get("schema") not in ("lustr-purity-v2", "lustr-purity-v3")
         or row.get("scope") != TRANSFER_SCOPE
         or not isinstance(moves, list)
         or not moves
@@ -312,31 +312,42 @@ def validate_transfers(row, library):
     ):
         raise ValueError("invalid generic transfer scope")
     names, owners = set(), set()
+    projected = False
     for t in moves:
+        keys = {"name", "inputs", "moves"}
+        if not isinstance(t, dict) or set(t) not in (keys, keys | {"receiver_fields"}):
+            raise ValueError("invalid generic transfer witness")
+        count = t.get("receiver_fields", t["inputs"])
         if (
-            not isinstance(t, dict)
-            or set(t) != {"name", "inputs", "moves"}
-            or not isinstance(t["name"], str)
+            not isinstance(t["name"], str)
             or t["name"] in names
             or not json_integer(t["inputs"])
             or not 1 <= t["inputs"] <= 64
             or not isinstance(t["moves"], list)
-            or len(t["moves"]) != t["inputs"]
+            or not json_integer(count)
+            or not 1 <= count <= 64
+            or len(t["moves"]) != count
             or any(not json_integer(slot) for slot in t["moves"])
-            or sorted(t["moves"]) != list(range(t["inputs"]))
+            or sorted(t["moves"]) != list(range(count))
         ):
             raise ValueError("invalid generic transfer witness")
         # Lustr binds an optional file module, then an optional nominal
         # owner. Only the file requires another source snapshot.
         path = re.fullmatch(
-            r"(?:(?P<module>[a-z_][a-z_0-9]*)::)?(?:[A-Z][A-Za-z_0-9]*::)?[a-z_][a-z_0-9]*",
+            r"(?:(?P<module>[a-z_][a-z_0-9]*)::)?(?:(?P<owner>[A-Z][A-Za-z_0-9]*)::)?[a-z_][a-z_0-9]*",
             t["name"],
         )
         if not path:
             raise ValueError("invalid generic transfer witness")
+        if "receiver_fields" in t:
+            if not path["owner"] or t["inputs"] != 1:
+                raise ValueError("invalid field transfer witness")
+            projected = True
         names.add(t["name"])
         if path["module"]:
             owners.add(path["module"])
+    if projected != (row["schema"] == "lustr-purity-v3"):
+        raise ValueError("inconsistent field transfer scope")
     if owners:
         # Raw records carry compiler snapshots. In the durable form each
         # snapshot has already been matched to a file in Cargo's depfile.

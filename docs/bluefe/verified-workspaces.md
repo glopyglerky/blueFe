@@ -223,7 +223,16 @@ with the scope `scalar-ir-and-linear-transfers`. Each entry under
 the zero-based input slot moved to each destination in declaration order.
 For example, the two destinations of a reversed pair receive `[1, 0]`.
 
-blueFe checks that every input occurs exactly once, that each function
+A provider that also unpacks a by-value receiver uses `lustr-purity-v3`
+with the same scope. For these methods, `inputs` is one and the additional
+`receiver_fields` count gives the size of the permutation. For instance,
+`Joint::take` with two fields and `moves` of `[1, 0]` consumes both fields
+in reverse order. This form requires a nominal owner and one to 64 fields.
+An entry without `receiver_fields` in the same provider continues to use
+input slots. Readers reject a field witness under the earlier schema and
+a v3 record with no field witness.
+
+blueFe checks that every input or receiver field occurs exactly once, that each function
 has a distinct name, and that check and build agree on the witnesses.
 The admission digest includes the exact move order. A generation
 containing any such provider must declare the extended scope. Existing

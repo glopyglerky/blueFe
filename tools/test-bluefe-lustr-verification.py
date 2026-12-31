@@ -742,6 +742,53 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scalar"):
             V.proof_outputs(row, "build", True)
 
+    def test_field_transfers_bind_one_receiver_and_every_field(self):
+        report, artifacts, _ = self.sample_generation()
+        report["contract"] = V.TRANSFER_SCOPE
+        fields = dict(name="Joint::take", inputs=1, receiver_fields=2, moves=[1, 0])
+        create = dict(name="Joint::new", inputs=2, moves=[0, 1])
+        for phase in report["phases"].values():
+            phase["proofs"][0].update(
+                schema="lustr-purity-v3",
+                scope=V.TRANSFER_SCOPE,
+                functions=2,
+                blocks=2,
+                linear_transfers=[create.copy(), fields.copy()],
+            )
+        self.assertEqual(
+            V.generation_members(V.admission_payload(report)), set(artifacts)
+        )
+        row = report["phases"]["build"]["proofs"][0]
+        for mutation in (
+            dict(inputs=2),
+            dict(inputs=True),
+            dict(receiver_fields=True, moves=[0]),
+            dict(receiver_fields=0, moves=[]),
+            dict(receiver_fields=65, moves=list(range(65))),
+            dict(moves=[1, 1]),
+            dict(moves=[1]),
+            dict(moves=[True, 0]),
+            dict(moves=[0, 2]),
+            dict(name="take"),
+            dict(name="module::take"),
+            dict(assumed=True),
+        ):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(
+                    dict(row, linear_transfers=[create, dict(fields, **mutation)]),
+                    "build",
+                    True,
+                )
+        for invalid in (
+            dict(row, schema="lustr-purity-v2"),
+            dict(row, linear_transfers=[create]),
+        ):
+            with self.assertRaises(ValueError):
+                V.proof_outputs(invalid, "build", True)
+        row["linear_transfers"][1]["moves"] = [0, 1]
+        with self.assertRaisesRegex(ValueError, "changed between"):
+            V.generation_members(V.admission_payload(report))
+
     def test_generic_transfer_inventory_requires_distinct_bounded_definitions(self):
         report, _, _ = self.sample_generation()
         row = report["phases"]["check"]["proofs"][0]
